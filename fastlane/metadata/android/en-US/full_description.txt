@@ -1,0 +1,9 @@
+BustaZero is a lightweight, zero-dependency FOSS Android app for offline encrypted store-and-forward messaging when Internet access is unavailable or restricted.
+
+Features:
+- Compact encrypted envelopes (max 250 bytes) using AES-256-GCM with PBKDF2-SHA256 key derivation.
+- Mulo P2P transport: automatic LAN/Hotspot UDP discovery and TCP store-and-forward sync, plus blind relay for messages encrypted with other keys.
+- Offline APK sharing via built-in local HTTP server.
+- Acoustic FSK modem (1200/2200 Hz, UART 8N1, CRC-16) to transmit and receive encrypted envelopes over voice channels or analog radio.
+- Local encrypted vault, FLAG_SECURE screen protection, calculator disguise with user-defined unlock PIN, clean wipe PIN, and irreversible panic wipe.
+- Zero trackers, zero proprietary libraries, zero default credentials.

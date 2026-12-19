@@ -1,0 +1,23 @@
+Categories:
+  - Connectivity
+  - Security
+License: GPL-3.0-or-later
+AuthorName: ant1988
+SourceCode: https://github.com/ant1988/BustaZero
+IssueTracker: https://github.com/ant1988/BustaZero/issues
+
+RepoType: git
+Repo: https://github.com/ant1988/BustaZero.git
+
+Builds:
+  - versionName: "0.2"
+    versionCode: 2
+    commit: v0.2
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: "0.2"
+CurrentVersionCode: 2

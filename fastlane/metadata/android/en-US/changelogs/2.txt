@@ -1,0 +1,5 @@
+- First-run setup wizard with no default PINs or keys
+- Encrypted local vault (AES-256-GCM + PBKDF2-SHA256) and FLAG_SECURE
+- Real Mulo P2P LAN/Hotspot sync and offline APK HTTP sharing
+- Realistic calculator disguise with separate clean wipe and irreversible panic wipe
+- Adaptive vector app icon

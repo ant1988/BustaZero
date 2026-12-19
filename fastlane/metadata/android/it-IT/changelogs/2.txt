@@ -1,0 +1,5 @@
+- Wizard di primo avvio senza PIN o chiavi di default
+- Vault locale cifrato (AES-256-GCM + PBKDF2-SHA256) e FLAG_SECURE
+- Modulo Mulo P2P reale su Wi-Fi/Hotspot e condivisione offline APK via HTTP
+- Calcolatrice civetta realistica con wipe pulito e panic wipe irreversibile
+- Icona adattiva vettoriale

@@ -1,0 +1,1 @@
+Offline encrypted messenger over Wi-Fi P2P and FSK audio modem

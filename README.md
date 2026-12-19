@@ -1,0 +1,16 @@
+# BustaZero
+
+Offline encrypted store-and-forward messenger for Android (zero external dependencies, GPL-3.0-or-later).
+
+## Architecture
+- **Envelope format (max 250 B):** `0xB0` + TTL (1B) + ID (4B) + IV (12B) + AES-256-GCM ciphertext + 16B tag (AAD over header). Ready for narrow-band transports.
+- **Mulo P2P:** UDP broadcast discovery (`45888`), TCP queue sync (`45889`, blind relay supported), and local HTTP APK sharing (`8088`).
+- **Acoustic FSK Modem:** 1200/2200 Hz CPFSK via `AudioTrack` / `AudioRecord` (Goertzel demodulator, UART 8N1, CRC-16/CCITT).
+- **Physical security:** First-run setup wizard (no hardcoded PINs/keys), salted PBKDF2 PIN hashes, encrypted `buste_vault.bin`, `FLAG_SECURE`, calculator disguise (`AC`, `DEL`, `%`, operators, single `=`), clean wipe PIN and irreversible panic wipe.
+
+## Build
+- **Standard Gradle (F-Droid):** `gradle assembleRelease`
+- **Fast local CLI build:** `./build.sh` (uses `aapt2`, `javac 17`, `d8`, `zipalign`, `apksigner`)
+
+## License
+GNU General Public License v3.0 or later (`LICENSE`).

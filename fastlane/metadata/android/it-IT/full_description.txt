@@ -1,0 +1,9 @@
+BustaZero e un applicazione Android FOSS leggera e senza dipendenze per messaggistica cifrata offline store-and-forward in assenza di Internet.
+
+Funzionalita:
+- Buste cifrate compatte (max 250 byte) con AES-256-GCM e derivazione chiave PBKDF2-SHA256.
+- Modulo Mulo P2P: discovery automatico UDP su Wi-Fi/Hotspot, sincronizzazione TCP e inoltro cieco di buste con chiave altrui.
+- Condivisione offline dell APK tramite micro-server HTTP locale.
+- Modem acustico FSK (1200/2200 Hz, UART 8N1, CRC-16) per trasmettere e ricevere buste cifrate via audio o radio analogica.
+- Vault locale cifrato, protezione FLAG_SECURE, calcolatrice civetta con PIN personali (sblocco, wipe pulito e panic wipe irreversibile).
+- Zero tracker, zero librerie proprietarie, nessuna credenziale predefinita.
