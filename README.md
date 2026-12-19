@@ -14,3 +14,11 @@ Offline encrypted store-and-forward messenger for Android (zero external depende
 
 ## License
 GNU General Public License v3.0 or later (`LICENSE`).
+
+## Donations
+
+If you find BustaZero useful and want to support its development, you can donate Monero (XMR):
+
+```
+41f1thFy8CxUoqVYsjfKJ94qV4fzUwfJmTgWzL84zr6hSSd5cxZJc29RnTYes82XTmZ3NkUe75a6HJM6s44jxAQo5Kdm92S
+```
