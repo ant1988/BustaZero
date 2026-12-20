@@ -22,3 +22,9 @@ If you find BustaZero useful and want to support its development, you can donate
 ```
 41f1thFy8CxUoqVYsjfKJ94qV4fzUwfJmTgWzL84zr6hSSd5cxZJc29RnTYes82XTmZ3NkUe75a6HJM6s44jxAQo5Kdm92S
 ```
+
+## Install & Auto-Update (Obtainium)
+
+[![Get it on Obtainium](https://img.shields.io/badge/Get_it_on-Obtainium-6a1b9a?style=for-the-badge&logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fadd%2Fhttps%3A%2F%2Fgithub.com%2Fant1988%2FBustaZero)
+
+Or add manually in Obtainium using the repository URL: `https://github.com/ant1988/BustaZero`
