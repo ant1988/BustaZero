@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
 import java.util.*;
 public class MainActivity extends Activity {
   private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203;
@@ -37,6 +38,10 @@ public class MainActivity extends Activity {
   private byte[] pendingWavPkt = null;
   private Bitmap pendingQrBmp = null;
   private Runnable pendingBtAction = null;
+  private KeyPair ecdhPair = null;
+  private byte[] ecdhMyPkt = null;
+  private boolean ecdhAnnounce = false;
+  private final Set<String> seenEcdhIds = new HashSet<>();
   private final Map<String, TextView> railBtns = new LinkedHashMap<>();
   private LinearLayout headerBox, msgList, composer, opzBox, calcOverlay, setupOverlay;
   private ScrollView chatScroll, opzScroll;
@@ -72,7 +77,16 @@ public class MainActivity extends Activity {
   };
   private List<byte[]> collectLocalPackets() {
     List<byte[]> out = new ArrayList<>();
-    synchronized (vault) { for (BustaStore.Entry e : vault.entries) { try { out.add(BustaCrypto.fromHex(e.hex)); } catch (Exception ignored) {} } }
+    boolean purged = false;
+    synchronized (vault) {
+      if (BustaStore.purgeExpiredRelays(vault) > 0) { BustaStore.saveVault(this, vault); purged = true; }
+      for (BustaStore.Entry e : vault.entries) {
+        if ("RELAY".equals(e.status) && !vault.blindRelay) continue;
+        try { out.add(BustaCrypto.fromHex(e.hex)); } catch (Exception ignored) {}
+      }
+    }
+    if (ecdhAnnounce && ecdhMyPkt != null) out.add(ecdhMyPkt);
+    if (purged) runOnUiThread(() -> { renderHeader(); renderMessages(); });
     return out;
   }
   private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
@@ -157,7 +171,7 @@ public class MainActivity extends Activity {
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setBackgroundColor(0xFF0B0F14); box.setPadding(dp(20), dp(28), dp(20), dp(20)); box.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     TextView t = new TextView(this); t.setText("BustaZero v0.4 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText("Nessun PIN o chiave di default. Imposta i tuoi codici: vengono salvati solo come hash PBKDF2."); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(16)); box.addView(s);
-    EditText eKey = addFieldTo(box, "Chiave condivisa AES-256", BustaCrypto.genPassphrase(), false);
+    EditText eKey = addFieldTo(box, "Chiave stanza Principale (AES-256)", BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn("Genera Nuova Chiave", 0xFF1E293B, 0xFF38BDF8);
     gen.setOnClickListener(v -> eKey.setText(BustaCrypto.genPassphrase())); box.addView(gen);
     EditText eUp = addFieldTo(box, "PIN Sblocco Calcolatrice (min 4 cifre)", "", true);
@@ -192,12 +206,20 @@ public class MainActivity extends Activity {
     TextView sub = new TextView(this); sub.setTextColor(0xFF94A3B8); sub.setTextSize(12); sub.setPadding(0, dp(2), 0, dp(6));
     headerBox.addView(title); headerBox.addView(sub);
     LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+    String actName = vault.getActiveKey().name;
     if ("AUTO".equals(activeCh)) {
-      title.setText("Canale AUTO · Vault AES-256-GCM");
-      sub.setText("Buste: " + vault.entries.size() + " · Mulo:" + (mulo.isRunning() ? "ON" : "OFF") + " · BT:" + (bt.isListening() ? "ON" : "OFF") + " · Auto-ZIP");
-      Button imp = mkBtn("Importa HEX", 0xFF1E293B, 0xFF38BDF8); imp.setOnClickListener(v -> showImportDialog("AUTO")); row.addView(imp);
+      title.setText("AUTO · Stanza [" + actName + "]");
+      sub.setText("Buste: " + vault.entries.size() + " (Relay: " + vault.countRelays() + ") · TTL " + vault.defaultTtlHours + "h · Chiavi: " + vault.keys.size());
+      Button bRm = mkBtn("Stanza", 0xFF132620, 0xFF10B981); bRm.setOnClickListener(v -> showRoomPicker());
+      Button bEc = mkBtn("ECDH", 0xFF1E293B, 0xFFC084FC);
+      LinearLayout.LayoutParams lpe = new LinearLayout.LayoutParams(-2, -2); lpe.setMargins(dp(6), 0, 0, 0); bEc.setLayoutParams(lpe);
+      bEc.setOnClickListener(v -> showEcdhDialog("", ""));
+      Button imp = mkBtn("HEX", 0xFF1E293B, 0xFF38BDF8);
+      LinearLayout.LayoutParams lpi = new LinearLayout.LayoutParams(-2, -2); lpi.setMargins(dp(6), 0, 0, 0); imp.setLayoutParams(lpi);
+      imp.setOnClickListener(v -> showImportDialog("AUTO"));
+      row.addView(bRm); row.addView(bEc); row.addView(imp);
     } else if ("MULO".equals(activeCh)) {
-      title.setText("Modulo MULO · Sync Wi-Fi / Hotspot P2P");
+      title.setText("MULO · Wi-Fi P2P · Relay " + (vault.blindRelay ? "ON" : "OFF"));
       muloStatus = sub; sub.setText(muloInfo + (apkUrl.isEmpty() ? "" : "\nAPK: " + apkUrl));
       Button bm = mkBtn(mulo.isRunning() ? "Ferma Mulo" : "Avvia Mulo", mulo.isRunning() ? 0xFF7F1D1D : 0xFF10B981, mulo.isRunning() ? 0xFFFECACA : 0xFF052E16);
       bm.setOnClickListener(v -> { if (mulo.isRunning()) { mulo.stopMulo(); muloInfo = "Mulo fermo · 0 peer"; } else { mulo.startMulo(muloCb); } renderHeader(); });
@@ -209,7 +231,7 @@ public class MainActivity extends Activity {
       bi.setOnClickListener(v -> showImportDialog("MULO"));
       row.addView(bm); row.addView(ba); row.addView(bi);
     } else if ("BT".equals(activeCh)) {
-      title.setText("Modulo BT · Sync Bluetooth RFCOMM");
+      title.setText("BT · RFCOMM · Relay " + (vault.blindRelay ? "ON" : "OFF"));
       btStatus = sub; sub.setText(btInfo);
       Button bs = mkBtn(bt.isListening() ? "Ferma BT" : "Avvia BT", bt.isListening() ? 0xFF7F1D1D : 0xFF10B981, bt.isListening() ? 0xFFFECACA : 0xFF052E16);
       bs.setOnClickListener(v -> {
@@ -243,17 +265,135 @@ public class MainActivity extends Activity {
       LinearLayout row2 = new LinearLayout(this); row2.setOrientation(LinearLayout.HORIZONTAL);
       LinearLayout.LayoutParams r2p = new LinearLayout.LayoutParams(-1, -2); r2p.setMargins(0, dp(6), 0, 0); row2.setLayoutParams(r2p);
       Button bSave = mkBtn("Salva WAV", 0xFF1E293B, 0xFF10B981);
-      bSave.setOnClickListener(v -> { if (vault.entries.isEmpty()) { Toast.makeText(this, "Scrivi prima un messaggio", Toast.LENGTH_SHORT).show(); return; } startExportWav(vault.entries.get(vault.entries.size() - 1)); });
+      bSave.setOnClickListener(v -> { if (vault.entries.isEmpty()) { Toast.makeText(this, "Scrivi prima un messaggio", Toast.LENGTH_SHORT).show(); return; } BustaStore.Entry last = vault.entries.get(vault.entries.size() - 1); try { startExportWav(BustaCrypto.fromHex(last.hex), "busta_" + last.id); } catch (Exception ex) {} });
       Button bOpen = mkBtn("Apri WAV", 0xFF1E293B, 0xFF38BDF8);
       LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(-2, -2); lp3.setMargins(dp(6), 0, 0, 0); bOpen.setLayoutParams(lp3);
       bOpen.setOnClickListener(v -> startImportWav());
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText("Opzioni & Sicurezza · BustaZero v0.4-dev");
-      sub.setText("AES-256-GCM · Deflate · BT RFCOMM · QR · FLAG_SECURE");
+      title.setText("Opzioni & Rubrica · BustaZero v0.4-dev");
+      sub.setText("Multi-chiave · ECDH P-256 · DTN Relay · FLAG_SECURE");
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
+  }
+  private void showRoomPicker() {
+    String[] items = new String[vault.keys.size() + 2];
+    for (int i = 0; i < vault.keys.size(); i++) {
+      BustaStore.KeyProfile k = vault.keys.get(i);
+      items[i] = (k.name.equals(vault.activeKeyName) ? "[ATTIVA] " : "") + k.name;
+    }
+    items[vault.keys.size()] = "+ Nuova Stanza / Chiave manuale";
+    items[vault.keys.size() + 1] = "+ Scambio Chiavi ECDH (P-256)";
+    new AlertDialog.Builder(this).setTitle("Seleziona Stanza / Contatto")
+      .setItems(items, (d, which) -> {
+        if (which < vault.keys.size()) {
+          synchronized (vault) { vault.activeKeyName = vault.keys.get(which).name; vault.getActivePass(); BustaStore.saveVault(this, vault); }
+          renderHeader(); buildOpz();
+        } else if (which == vault.keys.size()) { showAddKeyDialog(null); }
+        else { showEcdhDialog("", ""); }
+      }).setNegativeButton("Chiudi", null).show();
+  }
+  private void showAddKeyDialog(final BustaStore.KeyProfile existing) {
+    LinearLayout lay = new LinearLayout(this); lay.setOrientation(LinearLayout.VERTICAL); lay.setPadding(dp(16), dp(8), dp(16), dp(4));
+    EditText eName = addFieldTo(lay, "Nome stanza o contatto", existing == null ? "" : existing.name, false);
+    if (existing != null) eName.setEnabled(false);
+    EditText eKey = addFieldTo(lay, "Chiave segreta AES-256", existing == null ? BustaCrypto.genPassphrase() : existing.pass, false);
+    Button bGen = mkBtn("Genera chiave casuale", 0xFF1E293B, 0xFF38BDF8);
+    bGen.setOnClickListener(v -> eKey.setText(BustaCrypto.genPassphrase())); lay.addView(bGen);
+    new AlertDialog.Builder(this).setTitle(existing == null ? "Nuova Stanza / Contatto" : "Modifica Chiave").setView(lay)
+      .setPositiveButton("Salva", (d, w) -> {
+        String nm = eName.getText().toString().trim(), kp = eKey.getText().toString().trim();
+        if (nm.isEmpty() || kp.length() < 6) { Toast.makeText(this, "Nome richiesto e chiave >=6 car.", Toast.LENGTH_LONG).show(); return; }
+        synchronized (vault) { vault.upsertKey(nm, kp, true); BustaStore.saveVault(this, vault); }
+        int dec = recheckRelays();
+        renderHeader(); buildOpz(); renderMessages();
+        Toast.makeText(this, "Stanza " + nm + " salvata" + (dec > 0 ? (" · decifrate " + dec + " relay") : ""), Toast.LENGTH_LONG).show();
+      }).setNegativeButton("Annulla", null).show();
+  }
+  private void ensureEcdhPair() throws Exception {
+    if (ecdhPair == null || ecdhMyPkt == null) {
+      ecdhPair = EcdhHelper.generateKeyPair();
+      ecdhMyPkt = EcdhHelper.packPub(ecdhPair.getPublic(), vault.getActiveKey().name, 2);
+    }
+  }
+  private void showEcdhDialog(String prefillHex, String prefillName) {
+    try {
+      ensureEcdhPair();
+      final String myFp = EcdhHelper.fingerprint(ecdhPair.getPublic());
+      final String myHex = BustaCrypto.toHex(ecdhMyPkt);
+      ScrollView sv = new ScrollView(this);
+      LinearLayout lay = new LinearLayout(this); lay.setOrientation(LinearLayout.VERTICAL); lay.setPadding(dp(16), dp(8), dp(16), dp(8)); sv.addView(lay);
+      TextView tvInfo = new TextView(this);
+      tvInfo.setText("Tua chiave pubblica P-256 · FP: " + myFp + " (" + ecdhMyPkt.length + "B)\nCondividi con QR, Audio, WAV, HEX o Mulo/BT, poi inserisci quella del peer.");
+      tvInfo.setTextColor(0xFF94A3B8); tvInfo.setTextSize(12); tvInfo.setPadding(0, 0, 0, dp(8)); lay.addView(tvInfo);
+      LinearLayout r1 = new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
+      Button bCopy = mkMiniBtn("Copia HEX", 0xFF1E293B, 0xFFE5E7EB);
+      bCopy.setOnClickListener(v -> { ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("BustaZero-ECDH", myHex)); Toast.makeText(this, "Pubkey ECDH copiata", Toast.LENGTH_SHORT).show(); });
+      Button bQr = mkMiniBtn("QR", 0xFF1E293B, 0xFFC084FC); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(5), 0, 0, 0); bQr.setLayoutParams(m1);
+      bQr.setOnClickListener(v -> showQrDialog("QR Chiave Pubblica ECDH", myHex, "FP: " + myFp + " · P-256", "ecdh_" + myFp));
+      Button bTx = mkMiniBtn("TX Audio", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(5), 0, 0, 0); bTx.setLayoutParams(m2);
+      bTx.setOnClickListener(v -> { if (modem.isListening()) modem.stopListening(); modem.transmitAsync(ecdhMyPkt, modemCb); Toast.makeText(this, "TX Audio ECDH avviata", Toast.LENGTH_SHORT).show(); });
+      Button bWav = mkMiniBtn("WAV", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(-2, -2); m3.setMargins(dp(5), 0, 0, 0); bWav.setLayoutParams(m3);
+      bWav.setOnClickListener(v -> startExportWav(ecdhMyPkt, "ecdh_" + myFp));
+      r1.addView(bCopy); r1.addView(bQr); r1.addView(bTx); r1.addView(bWav); lay.addView(r1);
+      LinearLayout r2 = new LinearLayout(this); r2.setOrientation(LinearLayout.HORIZONTAL); r2.setPadding(0, dp(6), 0, dp(6));
+      Button bAnn = mkMiniBtn("Annuncia Mulo/BT: " + (ecdhAnnounce ? "ON" : "OFF"), ecdhAnnounce ? 0xFF132620 : 0xFF1E293B, ecdhAnnounce ? 0xFF10B981 : 0xFF94A3B8);
+      bAnn.setOnClickListener(v -> { ecdhAnnounce = !ecdhAnnounce; bAnn.setText("Annuncia Mulo/BT: " + (ecdhAnnounce ? "ON" : "OFF")); bAnn.setTextColor(ecdhAnnounce ? 0xFF10B981 : 0xFF94A3B8); });
+      Button bReg = mkMiniBtn("Nuova Coppia", 0xFF1E293B, 0xFF38BDF8); LinearLayout.LayoutParams m4 = new LinearLayout.LayoutParams(-2, -2); m4.setMargins(dp(6), 0, 0, 0); bReg.setLayoutParams(m4);
+      bReg.setOnClickListener(v -> { ecdhPair = null; ecdhMyPkt = null; showEcdhDialog(prefillHex, prefillName); });
+      r2.addView(bAnn); r2.addView(bReg); lay.addView(r2);
+      EditText ePeer = addFieldTo(lay, "Chiave pubblica peer (HEX B2...)", prefillHex == null ? "" : prefillHex, false);
+      EditText eRoom = addFieldTo(lay, "Nome nuova stanza/contatto", (prefillName != null && !prefillName.isEmpty()) ? prefillName : ("Contatto-" + (vault.keys.size() + 1)), false);
+      new AlertDialog.Builder(this).setTitle("Scambio Chiavi ECDH P-256").setView(sv)
+        .setPositiveButton("Deriva Chiave AES", (d, w) -> {
+          try {
+            String pHex = ePeer.getText().toString().trim(), rName = eRoom.getText().toString().trim();
+            if (pHex.isEmpty() || rName.isEmpty()) { Toast.makeText(this, "Inserisci HEX peer e nome stanza", Toast.LENGTH_LONG).show(); return; }
+            EcdhHelper.Packet ep = EcdhHelper.parse(BustaCrypto.fromHex(pHex));
+            String shared = EcdhHelper.deriveSharedPass(ecdhPair.getPrivate(), ep.pubKey);
+            String sas = EcdhHelper.sas(ecdhPair.getPublic(), ep.pubKey);
+            ecdhAnnounce = false;
+            synchronized (vault) { vault.upsertKey(rName, shared, true); BustaStore.saveVault(this, vault); }
+            int dec = recheckRelays();
+            renderHeader(); buildOpz(); renderMessages();
+            new AlertDialog.Builder(this).setTitle("Chiave ECDH Attivata")
+              .setMessage("Stanza: " + rName + "\nPeer FP: " + ep.fp + "\n\nCodice verifica SAS: " + sas + "\n\nVerifica a voce che sull altro telefono il SAS sia identico." + (dec > 0 ? ("\nDecifrate " + dec + " buste in relay.") : ""))
+              .setPositiveButton("OK", null).show();
+          } catch (Exception ex) { Toast.makeText(this, "Errore ECDH: " + ex.getMessage(), Toast.LENGTH_LONG).show(); }
+        }).setNegativeButton("Chiudi", null).show();
+    } catch (Exception ex) { Toast.makeText(this, "ECDH err: " + ex.getMessage(), Toast.LENGTH_LONG).show(); }
+  }
+  private int recheckRelays() {
+    int dec = 0;
+    synchronized (vault) {
+      for (BustaStore.Entry e : vault.entries) {
+        if (!"RELAY".equals(e.status)) continue;
+        try {
+          byte[] pkt = BustaCrypto.fromHex(e.hex);
+          BustaStore.KeyProfile matched = findKeyAndDecrypt(pkt, e);
+          if (matched != null) dec++;
+        } catch (Exception ignored) {}
+      }
+      if (dec > 0) BustaStore.saveVault(this, vault);
+    }
+    return dec;
+  }
+  private BustaStore.KeyProfile findKeyAndDecrypt(byte[] pkt, BustaStore.Entry target) {
+    BustaStore.KeyProfile act = vault.getActiveKey();
+    List<BustaStore.KeyProfile> order = new ArrayList<>();
+    if (act != null) order.add(act);
+    for (BustaStore.KeyProfile k : vault.keys) if (k != act) order.add(k);
+    for (BustaStore.KeyProfile k : order) {
+      if (k.pass == null || k.pass.isEmpty()) continue;
+      try {
+        String pt = BustaCrypto.unpack(pkt, k.pass);
+        target.text = pt; target.room = k.name;
+        target.status = (pkt[0] == (byte) 0xB1) ? "RX·Z" : "RX OK";
+        return k;
+      } catch (Exception ignored) {}
+    }
+    return null;
   }
   private void ensureBtPerm(Runnable action) {
     if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED) {
@@ -275,35 +415,35 @@ public class MainActivity extends Activity {
       .setItems(labels, (d, which) -> bt.syncWithDevice(this, devs.get(which), btCb))
       .setNegativeButton("Annulla", null).show();
   }
-  private void showQrDialog(BustaStore.Entry e) {
+  private void showQrDialog(String title, String hex, String caption, final String fileBase) {
     try {
-      QrEncoder.Result qr = QrEncoder.encode(e.hex);
+      QrEncoder.Result qr = QrEncoder.encode(hex);
       final Bitmap bmp = QrEncoder.toBitmap(qr, 680);
       LinearLayout lay = new LinearLayout(this); lay.setOrientation(LinearLayout.VERTICAL); lay.setGravity(Gravity.CENTER_HORIZONTAL); lay.setPadding(dp(16), dp(12), dp(16), dp(8));
       ImageView iv = new ImageView(this); iv.setImageBitmap(bmp); iv.setAdjustViewBounds(true);
       iv.setLayoutParams(new LinearLayout.LayoutParams(dp(260), dp(260)));
-      TextView info = new TextView(this); info.setText("Busta " + e.id + " · " + e.bytes + "B · QR v" + qr.version + " (" + qr.mode + ")\nScansiona e incolla in Importa HEX");
+      TextView info = new TextView(this); info.setText(caption + " · QR v" + qr.version + " (" + qr.mode + ")\nScansiona e incolla in Importa HEX");
       info.setTextColor(0xFF94A3B8); info.setTextSize(11); info.setGravity(Gravity.CENTER); info.setPadding(0, dp(10), 0, 0);
       lay.addView(iv); lay.addView(info);
-      new AlertDialog.Builder(this).setTitle("QR Code Busta Cifrata").setView(lay)
+      new AlertDialog.Builder(this).setTitle(title).setView(lay)
         .setPositiveButton("Salva PNG", (d, w) -> {
           pendingQrBmp = bmp;
           Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
           it.addCategory(Intent.CATEGORY_OPENABLE); it.setType("image/png");
-          it.putExtra(Intent.EXTRA_TITLE, "busta_" + e.id + "_qr.png");
+          it.putExtra(Intent.EXTRA_TITLE, fileBase + "_qr.png");
           startActivityForResult(it, REQ_SAVE_PNG);
         })
         .setNegativeButton("Chiudi", null).show();
     } catch (Exception ex) { Toast.makeText(this, "Errore QR: " + ex.getMessage(), Toast.LENGTH_LONG).show(); }
   }
-  private void startExportWav(BustaStore.Entry e) {
+  private void startExportWav(byte[] pkt, String fileBase) {
     try {
-      pendingWavPkt = BustaCrypto.fromHex(e.hex);
+      pendingWavPkt = pkt;
       String spd = modem.isSlowMode() ? "31b" : "63b";
       Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
       it.addCategory(Intent.CATEGORY_OPENABLE);
       it.setType("audio/x-wav");
-      it.putExtra(Intent.EXTRA_TITLE, "busta_" + e.id + "_" + spd + ".wav");
+      it.putExtra(Intent.EXTRA_TITLE, fileBase + "_" + spd + ".wav");
       startActivityForResult(it, REQ_SAVE_WAV);
     } catch (Exception ex) { Toast.makeText(this, "Errore WAV: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
   }
@@ -391,44 +531,76 @@ public class MainActivity extends Activity {
   private void sendCurrent() {
     String txt = msgInput.getText().toString().trim(); if (txt.isEmpty()) return;
     try {
-      byte[] pkt = BustaCrypto.pack(txt, vault.pass, 8);
+      BustaStore.KeyProfile act = vault.getActiveKey();
+      byte[] pkt = BustaCrypto.pack(txt, act.pass, vault.defaultTtlHours);
       BustaStore.Entry e = new BustaStore.Entry();
       e.id = BustaCrypto.packetId(pkt); e.text = txt; e.hex = BustaCrypto.toHex(pkt);
-      e.channel = activeCh; e.status = (pkt[0] == (byte) 0xB1) ? "CODA·Z" : "CODA"; e.time = BustaStore.now(); e.incoming = false; e.bytes = pkt.length;
+      e.channel = activeCh; e.room = act.name; e.status = (pkt[0] == (byte) 0xB1) ? "CODA·Z" : "CODA";
+      e.time = BustaStore.now(); e.incoming = false; e.bytes = pkt.length;
+      e.createdMs = System.currentTimeMillis(); e.ttlHours = vault.defaultTtlHours;
       synchronized (vault) { vault.entries.add(e); BustaStore.saveVault(this, vault); }
       msgInput.setText(""); renderHeader(); renderMessages();
     } catch (Exception ex) { Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show(); }
   }
   private void ingestPacket(byte[] pkt, String ch) {
     String id = BustaCrypto.packetId(pkt);
-    synchronized (vault) {
-      for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { Toast.makeText(this, "Busta " + id + " gia presente", Toast.LENGTH_SHORT).show(); return; }
-      BustaStore.Entry e = new BustaStore.Entry();
-      e.id = id; e.hex = BustaCrypto.toHex(pkt); e.channel = ch; e.time = BustaStore.now(); e.incoming = true; e.bytes = pkt.length;
-      try { e.text = BustaCrypto.unpack(pkt, vault.pass); e.status = (pkt[0] == (byte) 0xB1) ? "RX·Z" : "RX OK"; }
-      catch (Exception ex) { e.text = "[Busta cifrata · inoltro cieco / chiave diversa]"; e.status = "RELAY"; }
-      vault.entries.add(e); BustaStore.saveVault(this, vault);
+    if (EcdhHelper.isEcdhPacket(pkt)) {
+      if (ecdhMyPkt != null && id.equals(BustaCrypto.packetId(ecdhMyPkt))) return;
+      boolean autoCh = ch.startsWith("MULO") || ch.startsWith("BT");
+      if (autoCh && !seenEcdhIds.add(id)) return;
+      try {
+        EcdhHelper.Packet ep = EcdhHelper.parse(pkt);
+        Toast.makeText(this, "Chiave ECDH ricevuta (" + ep.fp + ") da " + ch, Toast.LENGTH_LONG).show();
+        showEcdhDialog(BustaCrypto.toHex(pkt), ep.label);
+      } catch (Exception ex) { Toast.makeText(this, "ECDH invalido: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
+      return;
     }
-    renderHeader(); renderMessages();
-    Toast.makeText(this, "Ricevuta busta " + id + " (" + pkt.length + "B)", Toast.LENGTH_SHORT).show();
+    boolean added = false;
+    String roomLabel = "";
+    synchronized (vault) {
+      for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { if (!ch.startsWith("MULO") && !ch.startsWith("BT")) Toast.makeText(this, "Busta " + id + " gia presente", Toast.LENGTH_SHORT).show(); return; }
+      BustaStore.Entry e = new BustaStore.Entry();
+      e.id = id; e.hex = BustaCrypto.toHex(pkt); e.channel = ch; e.time = BustaStore.now();
+      e.incoming = true; e.bytes = pkt.length; e.createdMs = System.currentTimeMillis();
+      e.ttlHours = Math.max(1, pkt.length > 1 ? (pkt[1] & 0xFF) : 8);
+      BustaStore.KeyProfile matched = findKeyAndDecrypt(pkt, e);
+      if (matched != null) {
+        roomLabel = matched.name; vault.entries.add(e); added = true;
+      } else if (vault.blindRelay) {
+        e.text = "[Busta cifrata · Mulo cieco DTN · TTL " + e.ttlHours + "h]";
+        e.room = "RELAY"; e.status = "RELAY";
+        vault.entries.add(e); BustaStore.purgeExpiredRelays(vault); added = true; roomLabel = "RELAY";
+      }
+      if (added) BustaStore.saveVault(this, vault);
+    }
+    if (added) {
+      renderHeader(); renderMessages();
+      Toast.makeText(this, "Ricevuta busta " + id + " [" + roomLabel + "] (" + pkt.length + "B)", Toast.LENGTH_SHORT).show();
+    } else {
+      Toast.makeText(this, "Busta ignota scartata (Relay OFF)", Toast.LENGTH_SHORT).show();
+    }
   }
   private void showImportDialog(String ch) {
-    EditText et = new EditText(this); et.setHint("Incolla HEX busta (B0/B1...)"); et.setTextColor(0xFFE5E7EB);
-    new AlertDialog.Builder(this).setTitle("Importa Busta Cifrata").setView(et)
+    EditText et = new EditText(this); et.setHint("Incolla HEX busta (B0/B1) o ECDH (B2)..."); et.setTextColor(0xFFE5E7EB);
+    new AlertDialog.Builder(this).setTitle("Importa Busta / Chiave ECDH").setView(et)
       .setPositiveButton("Decifra / Accoda", (d, w) -> { try { ingestPacket(BustaCrypto.fromHex(et.getText().toString()), ch); } catch (Exception ex) { Toast.makeText(this, "HEX non valido", Toast.LENGTH_SHORT).show(); } })
       .setNegativeButton("Annulla", null).show();
   }
   private void renderMessages() {
     msgList.removeAllViews();
     if (vault.entries.isEmpty()) {
-      TextView emp = new TextView(this); emp.setText("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM (max 250B, auto-ZIP).");
+      TextView emp = new TextView(this); emp.setText("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM nella stanza [" + vault.getActiveKey().name + "].");
       emp.setTextColor(0xFF64748B); emp.setTextSize(13); emp.setPadding(dp(8), dp(24), dp(8), dp(8)); msgList.addView(emp); return;
     }
     for (BustaStore.Entry e : vault.entries) {
+      boolean isRelay = "RELAY".equals(e.status);
       LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
-      card.setBackground(box(e.incoming ? 0xFF182230 : 0xFF102A22, e.incoming ? 0xFF2B3A4E : 0xFF1D4D3D, 12)); card.setPadding(dp(10), dp(8), dp(10), dp(8));
+      int bg = isRelay ? 0xFF1F1B2E : (e.incoming ? 0xFF182230 : 0xFF102A22);
+      int st = isRelay ? 0xFF5B21B6 : (e.incoming ? 0xFF2B3A4E : 0xFF1D4D3D);
+      card.setBackground(box(bg, st, 12)); card.setPadding(dp(10), dp(8), dp(10), dp(8));
       LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2); clp.setMargins(e.incoming ? 0 : dp(16), dp(4), e.incoming ? dp(16) : 0, dp(4)); card.setLayoutParams(clp);
-      TextView meta = new TextView(this); meta.setText((e.incoming ? "RX" : "TX") + " · " + e.channel + " · " + e.bytes + "/250B · " + e.status + " · " + e.time); meta.setTextColor(0xFF94A3B8); meta.setTextSize(10);
+      String rm = (e.room == null || e.room.isEmpty()) ? "Principale" : e.room;
+      TextView meta = new TextView(this); meta.setText((e.incoming ? "RX" : "TX") + " · [" + rm + "] · " + e.channel + " · " + e.bytes + "B · " + e.status + " · " + e.time); meta.setTextColor(isRelay ? 0xFFC4B5FD : 0xFF94A3B8); meta.setTextSize(10);
       TextView body = new TextView(this); body.setText(e.text); body.setTextColor(0xFFE5E7EB); body.setTextSize(14); body.setPadding(0, dp(4), 0, dp(6));
       TextView hexView = new TextView(this); hexView.setText("ID:" + e.id + " | " + e.hex); hexView.setTypeface(Typeface.MONOSPACE); hexView.setTextColor(0xFF38BDF8); hexView.setTextSize(10);
       hexView.setBackground(box(0xFF0B0F14, 0xFF1E293B, 6)); hexView.setPadding(dp(6), dp(4), dp(6), dp(4)); hexView.setVisibility(View.GONE);
@@ -437,30 +609,81 @@ public class MainActivity extends Activity {
       Button bCopy = mkMiniBtn("Copia", 0xFF1E293B, 0xFFE5E7EB); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(4), 0, 0, 0); bCopy.setLayoutParams(m1);
       bCopy.setOnClickListener(v -> { ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("BustaZero", e.hex)); Toast.makeText(this, "HEX copiato (" + e.bytes + "B)", Toast.LENGTH_SHORT).show(); });
       Button bQr = mkMiniBtn("QR", 0xFF1E293B, 0xFFC084FC); LinearLayout.LayoutParams mq = new LinearLayout.LayoutParams(-2, -2); mq.setMargins(dp(4), 0, 0, 0); bQr.setLayoutParams(mq);
-      bQr.setOnClickListener(v -> showQrDialog(e));
+      bQr.setOnClickListener(v -> showQrDialog("QR Code Busta Cifrata", e.hex, "Busta " + e.id + " [" + rm + "] · " + e.bytes + "B", "busta_" + e.id));
       Button bTx = mkMiniBtn("TX", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(4), 0, 0, 0); bTx.setLayoutParams(m2);
       bTx.setOnClickListener(v -> { selectChannel("AUDIO"); txEntry(e); });
       Button bWav = mkMiniBtn("WAV", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(-2, -2); m3.setMargins(dp(4), 0, 0, 0); bWav.setLayoutParams(m3);
-      bWav.setOnClickListener(v -> startExportWav(e));
+      bWav.setOnClickListener(v -> { try { startExportWav(BustaCrypto.fromHex(e.hex), "busta_" + e.id); } catch (Exception ex) {} });
       act.addView(bHex); act.addView(bCopy); act.addView(bQr); act.addView(bTx); act.addView(bWav); card.addView(meta); card.addView(body); card.addView(hexView); card.addView(act); msgList.addView(card);
     }
     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
   }
+  private void addSectionTitle(LinearLayout parent, String txt) {
+    TextView tv = new TextView(this); tv.setText(txt); tv.setTextColor(0xFF10B981); tv.setTextSize(13); tv.setTypeface(Typeface.DEFAULT_BOLD);
+    tv.setPadding(0, dp(10), 0, dp(6)); parent.addView(tv);
+  }
   private void buildOpz() {
     opzBox.removeAllViews();
-    EditText ePass = addFieldTo(opzBox, "Chiave condivisa AES-256", vault.pass, false);
+    addSectionTitle(opzBox, "Rubrica Chiavi (Stanze / Contatti)");
+    for (final BustaStore.KeyProfile k : vault.keys) {
+      boolean on = k.name.equals(vault.activeKeyName);
+      LinearLayout kr = new LinearLayout(this); kr.setOrientation(LinearLayout.HORIZONTAL); kr.setGravity(Gravity.CENTER_VERTICAL);
+      kr.setBackground(box(on ? 0xFF132620 : 0xFF121821, on ? 0xFF10B981 : 0xFF273244, 8)); kr.setPadding(dp(8), dp(6), dp(8), dp(6));
+      LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(-1, -2); klp.setMargins(0, 0, 0, dp(6)); kr.setLayoutParams(klp);
+      TextView kn = new TextView(this); kn.setText((on ? "* " : "") + k.name); kn.setTextColor(on ? 0xFF10B981 : 0xFFE5E7EB); kn.setTextSize(13); kn.setTypeface(Typeface.DEFAULT_BOLD);
+      kn.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+      Button bUse = mkMiniBtn(on ? "Attiva" : "Usa", on ? 0xFF064E3B : 0xFF1E293B, on ? 0xFF6EE7B7 : 0xFFE5E7EB);
+      bUse.setOnClickListener(v -> { synchronized (vault) { vault.activeKeyName = k.name; vault.getActivePass(); BustaStore.saveVault(this, vault); } buildOpz(); renderHeader(); });
+      Button bEd = mkMiniBtn("Mod", 0xFF1E293B, 0xFF38BDF8); LinearLayout.LayoutParams me = new LinearLayout.LayoutParams(-2, -2); me.setMargins(dp(4), 0, 0, 0); bEd.setLayoutParams(me);
+      bEd.setOnClickListener(v -> showAddKeyDialog(k));
+      kr.addView(kn); kr.addView(bUse); kr.addView(bEd);
+      if (vault.keys.size() > 1) {
+        Button bDel = mkMiniBtn("X", 0xFF2B1418, 0xFFFCA5A5); LinearLayout.LayoutParams md = new LinearLayout.LayoutParams(-2, -2); md.setMargins(dp(4), 0, 0, 0); bDel.setLayoutParams(md);
+        bDel.setOnClickListener(v -> {
+          synchronized (vault) { vault.keys.remove(k); vault.getActivePass(); BustaStore.saveVault(this, vault); }
+          buildOpz(); renderHeader();
+        });
+        kr.addView(bDel);
+      }
+      opzBox.addView(kr);
+    }
+    LinearLayout kAct = new LinearLayout(this); kAct.setOrientation(LinearLayout.HORIZONTAL);
+    Button bNewK = mkBtn("+ Nuova Chiave", 0xFF1E293B, 0xFF38BDF8); bNewK.setOnClickListener(v -> showAddKeyDialog(null));
+    Button bEcdh = mkBtn("Scambio ECDH P-256", 0xFF1E293B, 0xFFC084FC); LinearLayout.LayoutParams lpe = new LinearLayout.LayoutParams(-2, -2); lpe.setMargins(dp(6), 0, 0, 0); bEcdh.setLayoutParams(lpe);
+    bEcdh.setOnClickListener(v -> showEcdhDialog("", ""));
+    kAct.addView(bNewK); kAct.addView(bEcdh); opzBox.addView(kAct);
+    addSectionTitle(opzBox, "Mulo Cieco (DTN Store-and-Forward)");
+    LinearLayout dtnRow = new LinearLayout(this); dtnRow.setOrientation(LinearLayout.HORIZONTAL);
+    Button bRel = mkBtn("Relay cieco: " + (vault.blindRelay ? "ON" : "OFF"), vault.blindRelay ? 0xFF132620 : 0xFF1E293B, vault.blindRelay ? 0xFF10B981 : 0xFF94A3B8);
+    bRel.setOnClickListener(v -> { synchronized (vault) { vault.blindRelay = !vault.blindRelay; BustaStore.saveVault(this, vault); } buildOpz(); renderHeader(); });
+    Button bTtl = mkBtn("TTL: " + vault.defaultTtlHours + "h", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams lpt = new LinearLayout.LayoutParams(-2, -2); lpt.setMargins(dp(6), 0, 0, 0); bTtl.setLayoutParams(lpt);
+    bTtl.setOnClickListener(v -> {
+      int[] opts = {4, 8, 24, 72}; int next = opts[0];
+      for (int i = 0; i < opts.length; i++) if (opts[i] == vault.defaultTtlHours) { next = opts[(i + 1) % opts.length]; break; }
+      synchronized (vault) { vault.defaultTtlHours = next; BustaStore.saveVault(this, vault); }
+      buildOpz(); renderHeader();
+    });
+    dtnRow.addView(bRel); dtnRow.addView(bTtl); opzBox.addView(dtnRow);
+    LinearLayout dtnRow2 = new LinearLayout(this); dtnRow2.setOrientation(LinearLayout.HORIZONTAL); dtnRow2.setPadding(0, dp(6), 0, 0);
+    Button bPurge = mkMiniBtn("Pulisci Relay scaduti", 0xFF1E293B, 0xFF94A3B8);
+    bPurge.setOnClickListener(v -> {
+      int rm; synchronized (vault) { rm = BustaStore.purgeExpiredRelays(vault); if (rm > 0) BustaStore.saveVault(this, vault); }
+      renderHeader(); renderMessages(); Toast.makeText(this, "Rimossi " + rm + " relay scaduti", Toast.LENGTH_SHORT).show();
+    });
+    Button bRetry = mkMiniBtn("Ritenta Decifratura", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams lpr = new LinearLayout.LayoutParams(-2, -2); lpr.setMargins(dp(6), 0, 0, 0); bRetry.setLayoutParams(lpr);
+    bRetry.setOnClickListener(v -> { int d = recheckRelays(); renderHeader(); renderMessages(); Toast.makeText(this, "Decifrate " + d + " buste relay", Toast.LENGTH_SHORT).show(); });
+    dtnRow2.addView(bPurge); dtnRow2.addView(bRetry); opzBox.addView(dtnRow2);
+    addSectionTitle(opzBox, "Sicurezza & PIN");
     EditText eUpin = addFieldTo(opzBox, "Nuovo PIN Sblocco (vuoto = invariato)", "", true);
     EditText ePpin = addFieldTo(opzBox, "Nuovo PIN Panico (vuoto = invariato)", "", true);
-    Button save = mkBtn("Salva Configurazione", 0xFF10B981, 0xFF052E16);
+    Button save = mkBtn("Aggiorna PIN", 0xFF10B981, 0xFF052E16);
     save.setOnClickListener(v -> {
       try {
-        String np = ePass.getText().toString().trim(), u = eUpin.getText().toString().trim(), p = ePpin.getText().toString().trim();
-        if (np.length() >= 6) { synchronized (vault) { vault.pass = np; BustaStore.saveVault(this, vault); } }
+        String u = eUpin.getText().toString().trim(), p = ePpin.getText().toString().trim();
         if (!u.isEmpty() || !p.isEmpty()) {
           if ((!u.isEmpty() && u.length() < 4) || (!p.isEmpty() && p.length() < 4) || (!u.isEmpty() && u.equals(p))) { Toast.makeText(this, "PIN >=4 cifre e diversi", Toast.LENGTH_SHORT).show(); return; }
-          BustaStore.updatePins(this, u, p);
+          BustaStore.updatePins(this, u, p); eUpin.setText(""); ePpin.setText(""); Toast.makeText(this, "PIN aggiornati", Toast.LENGTH_SHORT).show();
         }
-        eUpin.setText(""); ePpin.setText(""); Toast.makeText(this, "Salvato nel vault cifrato", Toast.LENGTH_SHORT).show();
       } catch (Exception ex) { Toast.makeText(this, "Errore: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
     });
     Button wipe = mkBtn("Panic Wipe Irreversibile", 0xFF7F1D1D, 0xFFFECACA);
@@ -469,14 +692,14 @@ public class MainActivity extends Activity {
     opzBox.addView(save); opzBox.addView(wipe);
   }
   private void doWipe(boolean lockForever) {
-    modem.stopAll(); mulo.stopAll(); bt.stopServer(); apkUrl = "";
+    modem.stopAll(); mulo.stopAll(); bt.stopServer(); apkUrl = ""; ecdhPair = null; ecdhMyPkt = null; ecdhAnnounce = false; seenEcdhIds.clear();
     if (lockForever) {
       BustaStore.hardLockWipe(this);
-      synchronized (vault) { vault.pass = ""; vault.entries.clear(); }
+      synchronized (vault) { vault.pass = ""; vault.keys.clear(); vault.entries.clear(); }
     } else {
       BustaStore.panicWipe(this);
       BustaStore.Vault nv = BustaStore.loadVault(this);
-      synchronized (vault) { vault.pass = nv.pass; vault.entries.clear(); }
+      synchronized (vault) { vault = nv; }
     }
     renderHeader(); renderMessages(); buildOpz();
     calcExpr = "0"; calcOp = ""; calcPin = ""; calcReset = false; calcDisp.setText("0");

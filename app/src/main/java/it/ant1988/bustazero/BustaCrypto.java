@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 import javax.crypto.Cipher;
@@ -18,8 +20,7 @@ public class BustaCrypto {
   public static final int MAX_PLAIN = MAX_BYTES - HEADER_LEN - TAG_LEN;
   private static final byte[] KDF_SALT = "BZ2-GROUP-KDF-V1".getBytes(StandardCharsets.UTF_8);
   private static final SecureRandom SR = new SecureRandom();
-  private static String cachedPass;
-  private static SecretKeySpec cachedKey;
+  private static final Map<String, SecretKeySpec> KEY_CACHE = new HashMap<>();
   public static byte[] randomBytes(int n) { byte[] b = new byte[n]; SR.nextBytes(b); return b; }
   public static String genPassphrase() {
     String alp = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -38,12 +39,14 @@ public class BustaCrypto {
     return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
   }
   private static synchronized SecretKeySpec key(String pass) throws Exception {
-    if (cachedKey != null && pass.equals(cachedPass)) return cachedKey;
-    cachedKey = new SecretKeySpec(pbkdf2(pass, KDF_SALT, 25000), "AES");
-    cachedPass = pass;
-    return cachedKey;
+    SecretKeySpec k = KEY_CACHE.get(pass);
+    if (k != null) return k;
+    if (KEY_CACHE.size() >= 32) KEY_CACHE.clear();
+    k = new SecretKeySpec(pbkdf2(pass, KDF_SALT, 25000), "AES");
+    KEY_CACHE.put(pass, k);
+    return k;
   }
-  public static synchronized void clearCache() { cachedPass = null; cachedKey = null; }
+  public static synchronized void clearCache() { KEY_CACHE.clear(); }
   private static byte[] deflateRaw(byte[] in) {
     Deflater d = new Deflater(Deflater.BEST_COMPRESSION, true);
     d.setInput(in); d.finish();
