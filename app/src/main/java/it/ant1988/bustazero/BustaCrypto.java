@@ -1,8 +1,11 @@
 package it.ant1988.bustazero;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.zip.Deflater;
+import java.util.zip.Inflater;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
@@ -41,11 +44,49 @@ public class BustaCrypto {
     return cachedKey;
   }
   public static synchronized void clearCache() { cachedPass = null; cachedKey = null; }
+  private static byte[] deflateRaw(byte[] in) {
+    Deflater d = new Deflater(Deflater.BEST_COMPRESSION, true);
+    d.setInput(in); d.finish();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream(in.length);
+    byte[] buf = new byte[256];
+    while (!d.finished()) { int n = d.deflate(buf); if (n <= 0) break; baos.write(buf, 0, n); }
+    d.end();
+    return baos.toByteArray();
+  }
+  private static byte[] inflateRaw(byte[] in) throws Exception {
+    Inflater inf = new Inflater(true);
+    inf.setInput(in);
+    ByteArrayOutputStream baos = new ByteArrayOutputStream(in.length * 2);
+    byte[] buf = new byte[256];
+    try {
+      while (!inf.finished()) {
+        int n = inf.inflate(buf);
+        if (n == 0) { if (inf.needsInput() || inf.needsDictionary()) break; }
+        else {
+          if (baos.size() + n > 4096) throw new IllegalArgumentException("Payload compresso troppo grande");
+          baos.write(buf, 0, n);
+        }
+      }
+      return baos.toByteArray();
+    } finally { inf.end(); }
+  }
+  public static int packedPayloadLen(String msg) {
+    byte[] raw = msg.getBytes(StandardCharsets.UTF_8);
+    if (raw.length < 24) return raw.length;
+    byte[] comp = deflateRaw(raw);
+    return Math.min(raw.length, comp.length);
+  }
   public static byte[] pack(String msg, String pass, int ttl) throws Exception {
-    byte[] plain = msg.getBytes(StandardCharsets.UTF_8);
-    if (plain.length > MAX_PLAIN) throw new IllegalArgumentException("Max " + MAX_PLAIN + " byte UTF-8");
+    byte[] raw = msg.getBytes(StandardCharsets.UTF_8);
+    byte magic = (byte) 0xB0;
+    byte[] plain = raw;
+    if (raw.length >= 24) {
+      byte[] comp = deflateRaw(raw);
+      if (comp.length < raw.length) { plain = comp; magic = (byte) 0xB1; }
+    }
+    if (plain.length > MAX_PLAIN) throw new IllegalArgumentException("Troppo lungo: " + plain.length + "/" + MAX_PLAIN + "B");
     byte[] id = randomBytes(4), iv = randomBytes(12);
-    byte[] aad = new byte[]{(byte)0xB0, (byte)(ttl & 0xFF), id[0], id[1], id[2], id[3]};
+    byte[] aad = new byte[]{magic, (byte)(ttl & 0xFF), id[0], id[1], id[2], id[3]};
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(Cipher.ENCRYPT_MODE, key(pass), new GCMParameterSpec(128, iv));
     c.updateAAD(aad);
@@ -56,11 +97,14 @@ public class BustaCrypto {
   }
   public static String unpack(byte[] pkt, String pass) throws Exception {
     if (pkt == null || pkt.length < HEADER_LEN + TAG_LEN || pkt.length > MAX_BYTES) throw new IllegalArgumentException("Lunghezza busta non valida");
-    if ((pkt[0] & 0xFF) != 0xB0) throw new IllegalArgumentException("Header non valido");
+    int magic = pkt[0] & 0xFF;
+    if (magic != 0xB0 && magic != 0xB1) throw new IllegalArgumentException("Header non valido");
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(Cipher.DECRYPT_MODE, key(pass), new GCMParameterSpec(128, Arrays.copyOfRange(pkt, 6, 18)));
     c.updateAAD(Arrays.copyOfRange(pkt, 0, 6));
-    return new String(c.doFinal(Arrays.copyOfRange(pkt, 18, pkt.length)), StandardCharsets.UTF_8);
+    byte[] pt = c.doFinal(Arrays.copyOfRange(pkt, 18, pkt.length));
+    if (magic == 0xB1) pt = inflateRaw(pt);
+    return new String(pt, StandardCharsets.UTF_8);
   }
   public static byte[] encryptBlob(byte[] plain, byte[] key32) throws Exception {
     byte[] iv = randomBytes(12);

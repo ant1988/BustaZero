@@ -5,9 +5,11 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -17,27 +19,38 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 public class MainActivity extends Activity {
+  private static final int REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202;
   private final AudioFskModem modem = new AudioFskModem();
   private final MuloTransport mulo = new MuloTransport();
   private BustaStore.Vault vault = new BustaStore.Vault();
-  private String activeCh = "AUTO", muloInfo = "Mulo fermo · 0 peer", apkUrl = "";
+  private String activeCh = "AUTO", muloInfo = "Mulo fermo · 0 peer", apkUrl = "", lastRsBadge = "RS --";
+  private byte[] pendingWavPkt = null;
   private final Map<String, TextView> railBtns = new LinkedHashMap<>();
   private LinearLayout headerBox, msgList, composer, opzBox, calcOverlay, setupOverlay;
   private ScrollView chatScroll, opzScroll;
   private EditText msgInput;
   private TextView byteCounter, audioStatus, muloStatus, calcDisp;
-  private ProgressBar micBar;
+  private VuMeterView vuMeter;
   private Button listenBtn;
   private String calcExpr = "0", calcOp = "", calcPin = "";
   private double calcAcc = 0;
   private boolean calcReset = false;
   private final AudioFskModem.Listener modemCb = new AudioFskModem.Listener() {
-    public void onLevel(int pct) { runOnUiThread(() -> { if (micBar != null) micBar.setProgress(pct); }); }
+    public void onSignal(int pct, boolean lock, int hz) { runOnUiThread(() -> { if (vuMeter != null) vuMeter.updateSignal(pct, lock, hz); }); }
     public void onStatus(String msg) { runOnUiThread(() -> { if (audioStatus != null) audioStatus.setText(msg); }); }
-    public void onPacket(byte[] pkt) { runOnUiThread(() -> ingestPacket(pkt, "AUDIO")); }
+    public void onPacket(byte[] pkt, int rsCorr) {
+      runOnUiThread(() -> {
+        lastRsBadge = rsCorr >= 0 ? ("RS " + rsCorr + "/16 OK") : "v0.2 OK";
+        if (vuMeter != null) vuMeter.setRsBadge(lastRsBadge);
+        ingestPacket(pkt, "AUDIO");
+      });
+    }
     public void onTxDone() { runOnUiThread(() -> { if (audioStatus != null) audioStatus.setText("TX FSK completata"); }); }
   };
   private final MuloTransport.Listener muloCb = new MuloTransport.Listener() {
@@ -91,14 +104,21 @@ public class MainActivity extends Activity {
     opzScroll = new ScrollView(this); opzScroll.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1f)); opzScroll.setVisibility(View.GONE);
     opzBox = new LinearLayout(this); opzBox.setOrientation(LinearLayout.VERTICAL); opzBox.setPadding(dp(14), dp(14), dp(14), dp(14)); opzScroll.addView(opzBox); right.addView(opzScroll);
     composer = new LinearLayout(this); composer.setOrientation(LinearLayout.HORIZONTAL); composer.setGravity(Gravity.CENTER_VERTICAL); composer.setBackgroundColor(0xFF121821); composer.setPadding(dp(8), dp(8), dp(8), dp(8));
-    msgInput = new EditText(this); msgInput.setHint("Messaggio (max 216B)..."); msgInput.setHintTextColor(0xFF64748B); msgInput.setTextColor(0xFFE5E7EB);
+    msgInput = new EditText(this); msgInput.setHint("Messaggio (auto-ZIP, max 216B)..."); msgInput.setHintTextColor(0xFF64748B); msgInput.setTextColor(0xFFE5E7EB);
     msgInput.setTextSize(14); msgInput.setBackground(box(0xFF0B0F14, 0xFF273244, 10)); msgInput.setPadding(dp(10), dp(8), dp(10), dp(8));
     msgInput.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
     byteCounter = new TextView(this); byteCounter.setText("0/216"); byteCounter.setTextColor(0xFF94A3B8); byteCounter.setTextSize(11); byteCounter.setPadding(dp(6), 0, dp(6), 0);
     msgInput.addTextChangedListener(new TextWatcher() {
       public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
       public void onTextChanged(CharSequence s, int a, int b, int c) {}
-      public void afterTextChanged(Editable s) { int n = s.toString().getBytes(StandardCharsets.UTF_8).length; byteCounter.setText(n + "/216"); byteCounter.setTextColor(n > 216 ? 0xFFEF4444 : 0xFF94A3B8); }
+      public void afterTextChanged(Editable s) {
+        String txt = s.toString();
+        int raw = txt.getBytes(StandardCharsets.UTF_8).length;
+        int eff = BustaCrypto.packedPayloadLen(txt);
+        boolean z = eff < raw;
+        byteCounter.setText(eff + "/216" + (z ? "Z" : ""));
+        byteCounter.setTextColor(eff > 216 ? 0xFFEF4444 : (z ? 0xFF10B981 : 0xFF94A3B8));
+      }
     });
     Button sendBtn = mkBtn("Invia", 0xFF10B981, 0xFF052E16); sendBtn.setOnClickListener(v -> sendCurrent());
     composer.addView(msgInput); composer.addView(byteCounter); composer.addView(sendBtn); right.addView(composer);
@@ -118,7 +138,7 @@ public class MainActivity extends Activity {
   }
   private LinearLayout buildSetup() {
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setBackgroundColor(0xFF0B0F14); box.setPadding(dp(20), dp(28), dp(20), dp(20)); box.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-    TextView t = new TextView(this); t.setText("BustaZero v0.3 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText("BustaZero v0.4 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText("Nessun PIN o chiave di default. Imposta i tuoi codici: vengono salvati solo come hash PBKDF2."); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(16)); box.addView(s);
     EditText eKey = addFieldTo(box, "Chiave condivisa AES-256", BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn("Genera Nuova Chiave", 0xFF1E293B, 0xFF38BDF8);
@@ -150,14 +170,14 @@ public class MainActivity extends Activity {
     renderHeader();
   }
   private void renderHeader() {
-    headerBox.removeAllViews(); muloStatus = null;
+    headerBox.removeAllViews(); muloStatus = null; audioStatus = null; vuMeter = null;
     TextView title = new TextView(this); title.setTextColor(0xFFE5E7EB); title.setTextSize(15); title.setTypeface(Typeface.DEFAULT_BOLD);
     TextView sub = new TextView(this); sub.setTextColor(0xFF94A3B8); sub.setTextSize(12); sub.setPadding(0, dp(2), 0, dp(6));
     headerBox.addView(title); headerBox.addView(sub);
     LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
     if ("AUTO".equals(activeCh)) {
       title.setText("Canale AUTO · Vault AES-256-GCM");
-      sub.setText("Buste in coda: " + vault.entries.size() + " · Mulo: " + (mulo.isRunning() ? "ON" : "OFF") + " · MTU 250B");
+      sub.setText("Buste in coda: " + vault.entries.size() + " · Mulo: " + (mulo.isRunning() ? "ON" : "OFF") + " · MTU 250B · Auto-ZIP");
       Button imp = mkBtn("Importa HEX", 0xFF1E293B, 0xFF38BDF8); imp.setOnClickListener(v -> showImportDialog("AUTO")); row.addView(imp);
     } else if ("MULO".equals(activeCh)) {
       title.setText("Modulo MULO · Sync Wi-Fi / Hotspot P2P");
@@ -173,9 +193,11 @@ public class MainActivity extends Activity {
       row.addView(bm); row.addView(ba); row.addView(bi);
     } else if ("AUDIO".equals(activeCh)) {
       String spd = modem.isSlowMode() ? "31b" : "63b";
-      title.setText("Modem FSK · RS-FEC · " + spd);
-      audioStatus = sub; sub.setText(modem.isListening() ? ("In ascolto FSK " + spd + " (RS-FEC + v0.2)...") : ("Pronto (RS-FEC + CRC16 · " + (modem.isSlowMode() ? "Lenta 31b" : "Std 63b") + ")"));
-      micBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); micBar.setMax(100); micBar.setPadding(0, 0, 0, dp(6)); headerBox.addView(micBar);
+      title.setText("Modem FSK 2.0 · RS-FEC · " + spd);
+      audioStatus = sub; sub.setText(modem.isListening() ? ("In ascolto FSK " + spd + " (RS-FEC + v0.2)...") : ("Pronto (RS-FEC + WAV · " + (modem.isSlowMode() ? "Lenta 31b" : "Std 63b") + ")"));
+      vuMeter = new VuMeterView(this);
+      LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-1, dp(36)); vp.setMargins(0, 0, 0, dp(6)); vuMeter.setLayoutParams(vp);
+      vuMeter.setRsBadge(lastRsBadge); headerBox.addView(vuMeter);
       Button tx = mkBtn("TX ultima", 0xFF10B981, 0xFF052E16);
       tx.setOnClickListener(v -> { if (vault.entries.isEmpty()) { Toast.makeText(this, "Scrivi prima un messaggio", Toast.LENGTH_SHORT).show(); return; } txEntry(vault.entries.get(vault.entries.size() - 1)); });
       listenBtn = mkBtn(modem.isListening() ? "Stop Mic" : "Ascolta", 0xFF1E293B, 0xFFF59E0B);
@@ -185,11 +207,89 @@ public class MainActivity extends Activity {
       LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-2, -2); lp2.setMargins(dp(6), 0, 0, 0); mb.setLayoutParams(lp2);
       mb.setOnClickListener(v -> { boolean was = modem.isListening(); if (was) modem.stopListening(); modem.setSlowMode(!modem.isSlowMode()); if (was) new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> { if (!modem.isListening()) modem.startListening(modemCb); renderHeader(); }, 150); renderHeader(); });
       row.addView(tx); row.addView(listenBtn); row.addView(mb);
+      headerBox.addView(row);
+      LinearLayout row2 = new LinearLayout(this); row2.setOrientation(LinearLayout.HORIZONTAL);
+      LinearLayout.LayoutParams r2p = new LinearLayout.LayoutParams(-1, -2); r2p.setMargins(0, dp(6), 0, 0); row2.setLayoutParams(r2p);
+      Button bSave = mkBtn("Salva WAV", 0xFF1E293B, 0xFF10B981);
+      bSave.setOnClickListener(v -> { if (vault.entries.isEmpty()) { Toast.makeText(this, "Scrivi prima un messaggio", Toast.LENGTH_SHORT).show(); return; } startExportWav(vault.entries.get(vault.entries.size() - 1)); });
+      Button bOpen = mkBtn("Apri WAV", 0xFF1E293B, 0xFF38BDF8);
+      LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(-2, -2); lp3.setMargins(dp(6), 0, 0, 0); bOpen.setLayoutParams(lp3);
+      bOpen.setOnClickListener(v -> startImportWav());
+      row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
+      return;
     } else {
-      title.setText("Opzioni & Sicurezza · BustaZero v0.3");
-      sub.setText("Vault cifrato AES-256-GCM · PBKDF2-SHA256 · FLAG_SECURE attivo");
+      title.setText("Opzioni & Sicurezza · BustaZero v0.4-dev");
+      sub.setText("Vault cifrato AES-256-GCM · PBKDF2-SHA256 · Deflate · FLAG_SECURE");
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
+  }
+  private void startExportWav(BustaStore.Entry e) {
+    try {
+      pendingWavPkt = BustaCrypto.fromHex(e.hex);
+      String spd = modem.isSlowMode() ? "31b" : "63b";
+      Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+      it.addCategory(Intent.CATEGORY_OPENABLE);
+      it.setType("audio/x-wav");
+      it.putExtra(Intent.EXTRA_TITLE, "busta_" + e.id + "_" + spd + ".wav");
+      startActivityForResult(it, REQ_SAVE_WAV);
+    } catch (Exception ex) { Toast.makeText(this, "Errore WAV: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
+  }
+  private void startImportWav() {
+    Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    it.addCategory(Intent.CATEGORY_OPENABLE);
+    it.setType("*/*");
+    startActivityForResult(it, REQ_OPEN_WAV);
+  }
+  protected void onActivityResult(int req, int res, Intent data) {
+    super.onActivityResult(req, res, data);
+    if (res != RESULT_OK || data == null || data.getData() == null) return;
+    final Uri uri = data.getData();
+    if (req == REQ_SAVE_WAV && pendingWavPkt != null) {
+      final byte[] pkt = pendingWavPkt; final boolean slow = modem.isSlowMode();
+      new Thread(() -> {
+        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+          if (os == null) throw new Exception("Impossibile aprire file");
+          byte[] wav = AudioFskModem.encodeWav(pkt, slow);
+          os.write(wav); os.flush();
+          final int kb = Math.max(1, wav.length / 1024);
+          runOnUiThread(() -> {
+            if (audioStatus != null) audioStatus.setText("WAV esportato (" + kb + " KB · " + (slow ? "31b" : "63b") + ")");
+            Toast.makeText(this, "WAV salvato (" + kb + " KB)", Toast.LENGTH_SHORT).show();
+          });
+        } catch (Exception ex) {
+          runOnUiThread(() -> Toast.makeText(this, "Errore salvataggio WAV: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+        }
+      }).start();
+    } else if (req == REQ_OPEN_WAV) {
+      if (audioStatus != null) audioStatus.setText("Decodifica WAV in corso...");
+      new Thread(() -> {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+          if (is == null) throw new Exception("Impossibile leggere file");
+          ByteArrayOutputStream baos = new ByteArrayOutputStream();
+          byte[] buf = new byte[8192]; int n;
+          while ((n = is.read(buf)) > 0) {
+            if (baos.size() + n > 20 * 1024 * 1024) throw new Exception("File troppo grande (max 20MB)");
+            baos.write(buf, 0, n);
+          }
+          final AudioFskModem.WavDecodeResult r = AudioFskModem.decodeWav(baos.toByteArray());
+          runOnUiThread(() -> {
+            if (r.pkt != null) {
+              lastRsBadge = r.corrected >= 0 ? ("RS " + r.corrected + "/16 OK") : "v0.2 OK";
+              if (vuMeter != null) vuMeter.setRsBadge(lastRsBadge);
+              if (audioStatus != null) audioStatus.setText("WAV decodificato (" + r.mode + " · " + lastRsBadge + ")");
+              ingestPacket(r.pkt, "WAV");
+            } else {
+              lastRsBadge = "WAV ERR";
+              if (vuMeter != null) vuMeter.setRsBadge(lastRsBadge);
+              if (audioStatus != null) audioStatus.setText(r.error);
+              Toast.makeText(this, r.error, Toast.LENGTH_LONG).show();
+            }
+          });
+        } catch (Exception ex) {
+          runOnUiThread(() -> Toast.makeText(this, "Errore lettura WAV: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+        }
+      }).start();
+    }
   }
   private void toggleListen() {
     if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); return; }
@@ -207,7 +307,7 @@ public class MainActivity extends Activity {
       byte[] pkt = BustaCrypto.pack(txt, vault.pass, 8);
       BustaStore.Entry e = new BustaStore.Entry();
       e.id = BustaCrypto.packetId(pkt); e.text = txt; e.hex = BustaCrypto.toHex(pkt);
-      e.channel = activeCh; e.status = "CODA"; e.time = BustaStore.now(); e.incoming = false; e.bytes = pkt.length;
+      e.channel = activeCh; e.status = (pkt[0] == (byte) 0xB1) ? "CODA·Z" : "CODA"; e.time = BustaStore.now(); e.incoming = false; e.bytes = pkt.length;
       synchronized (vault) { vault.entries.add(e); BustaStore.saveVault(this, vault); }
       msgInput.setText(""); renderHeader(); renderMessages();
     } catch (Exception ex) { Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show(); }
@@ -215,10 +315,10 @@ public class MainActivity extends Activity {
   private void ingestPacket(byte[] pkt, String ch) {
     String id = BustaCrypto.packetId(pkt);
     synchronized (vault) {
-      for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) return;
+      for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { Toast.makeText(this, "Busta " + id + " gia presente", Toast.LENGTH_SHORT).show(); return; }
       BustaStore.Entry e = new BustaStore.Entry();
       e.id = id; e.hex = BustaCrypto.toHex(pkt); e.channel = ch; e.time = BustaStore.now(); e.incoming = true; e.bytes = pkt.length;
-      try { e.text = BustaCrypto.unpack(pkt, vault.pass); e.status = "RX OK"; }
+      try { e.text = BustaCrypto.unpack(pkt, vault.pass); e.status = (pkt[0] == (byte) 0xB1) ? "RX·Z" : "RX OK"; }
       catch (Exception ex) { e.text = "[Busta cifrata · inoltro cieco / chiave diversa]"; e.status = "RELAY"; }
       vault.entries.add(e); BustaStore.saveVault(this, vault);
     }
@@ -226,7 +326,7 @@ public class MainActivity extends Activity {
     Toast.makeText(this, "Ricevuta busta " + id + " (" + pkt.length + "B)", Toast.LENGTH_SHORT).show();
   }
   private void showImportDialog(String ch) {
-    EditText et = new EditText(this); et.setHint("Incolla HEX busta (B008...)"); et.setTextColor(0xFFE5E7EB);
+    EditText et = new EditText(this); et.setHint("Incolla HEX busta (B0/B1...)"); et.setTextColor(0xFFE5E7EB);
     new AlertDialog.Builder(this).setTitle("Importa Busta Cifrata").setView(et)
       .setPositiveButton("Decifra / Accoda", (d, w) -> { try { ingestPacket(BustaCrypto.fromHex(et.getText().toString()), ch); } catch (Exception ex) { Toast.makeText(this, "HEX non valido", Toast.LENGTH_SHORT).show(); } })
       .setNegativeButton("Annulla", null).show();
@@ -234,7 +334,7 @@ public class MainActivity extends Activity {
   private void renderMessages() {
     msgList.removeAllViews();
     if (vault.entries.isEmpty()) {
-      TextView emp = new TextView(this); emp.setText("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM (max 250B).");
+      TextView emp = new TextView(this); emp.setText("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM (max 250B, auto-ZIP).");
       emp.setTextColor(0xFF64748B); emp.setTextSize(13); emp.setPadding(dp(8), dp(24), dp(8), dp(8)); msgList.addView(emp); return;
     }
     for (BustaStore.Entry e : vault.entries) {
@@ -247,11 +347,13 @@ public class MainActivity extends Activity {
       hexView.setBackground(box(0xFF0B0F14, 0xFF1E293B, 6)); hexView.setPadding(dp(6), dp(4), dp(6), dp(4)); hexView.setVisibility(View.GONE);
       LinearLayout act = new LinearLayout(this); act.setOrientation(LinearLayout.HORIZONTAL); act.setPadding(0, dp(4), 0, 0);
       Button bHex = mkBtn("HEX", 0xFF1E293B, 0xFF38BDF8); bHex.setOnClickListener(v -> hexView.setVisibility(hexView.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-      Button bCopy = mkBtn("Copia", 0xFF1E293B, 0xFFE5E7EB); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(6), 0, 0, 0); bCopy.setLayoutParams(m1);
+      Button bCopy = mkBtn("Copia", 0xFF1E293B, 0xFFE5E7EB); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(5), 0, 0, 0); bCopy.setLayoutParams(m1);
       bCopy.setOnClickListener(v -> { ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("BustaZero", e.hex)); Toast.makeText(this, "HEX copiato (" + e.bytes + "B)", Toast.LENGTH_SHORT).show(); });
-      Button bTx = mkBtn("TX Audio", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(6), 0, 0, 0); bTx.setLayoutParams(m2);
+      Button bTx = mkBtn("TX", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(5), 0, 0, 0); bTx.setLayoutParams(m2);
       bTx.setOnClickListener(v -> { selectChannel("AUDIO"); txEntry(e); });
-      act.addView(bHex); act.addView(bCopy); act.addView(bTx); card.addView(meta); card.addView(body); card.addView(hexView); card.addView(act); msgList.addView(card);
+      Button bWav = mkBtn("WAV", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(-2, -2); m3.setMargins(dp(5), 0, 0, 0); bWav.setLayoutParams(m3);
+      bWav.setOnClickListener(v -> startExportWav(e));
+      act.addView(bHex); act.addView(bCopy); act.addView(bTx); act.addView(bWav); card.addView(meta); card.addView(body); card.addView(hexView); card.addView(act); msgList.addView(card);
     }
     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
   }
