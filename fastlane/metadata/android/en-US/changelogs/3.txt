@@ -1,0 +1,1 @@
+Audio FSK modem upgraded with Reed-Solomon GF(256) error correction (2x interleaved, repairs up to 16 consecutive corrupted bytes) and optional slow robust mode (31 baud), keeping backward-compatible RX for v0.2 frames.

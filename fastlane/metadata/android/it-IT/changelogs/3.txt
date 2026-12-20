@@ -1,0 +1,1 @@
+Modem acustico FSK potenziato con correzione errori Reed-Solomon GF(256) (interleaving 2x, ripara fino a 16 byte corrotti consecutivi) e modalita lenta opzionale (31 baud), mantenendo RX retrocompatibile con v0.2.

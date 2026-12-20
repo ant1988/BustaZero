@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
   }
   private LinearLayout buildSetup() {
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setBackgroundColor(0xFF0B0F14); box.setPadding(dp(20), dp(28), dp(20), dp(20)); box.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-    TextView t = new TextView(this); t.setText("BustaZero v0.2 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText("BustaZero v0.3 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText("Nessun PIN o chiave di default. Imposta i tuoi codici: vengono salvati solo come hash PBKDF2."); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(16)); box.addView(s);
     EditText eKey = addFieldTo(box, "Chiave condivisa AES-256", BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn("Genera Nuova Chiave", 0xFF1E293B, 0xFF38BDF8);
@@ -172,29 +172,33 @@ public class MainActivity extends Activity {
       bi.setOnClickListener(v -> showImportDialog("MULO"));
       row.addView(bm); row.addView(ba); row.addView(bi);
     } else if ("AUDIO".equals(activeCh)) {
-      title.setText("Modem Acustico FSK · 1200/2200 Hz");
-      audioStatus = sub; sub.setText(modem.isListening() ? "In ascolto FSK..." : "Pronto (UART 8N1 + CRC16)");
+      String spd = modem.isSlowMode() ? "31b" : "63b";
+      title.setText("Modem FSK · RS-FEC · " + spd);
+      audioStatus = sub; sub.setText(modem.isListening() ? ("In ascolto FSK " + spd + " (RS-FEC + v0.2)...") : ("Pronto (RS-FEC + CRC16 · " + (modem.isSlowMode() ? "Lenta 31b" : "Std 63b") + ")"));
       micBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); micBar.setMax(100); micBar.setPadding(0, 0, 0, dp(6)); headerBox.addView(micBar);
-      Button tx = mkBtn("Trasmetti ultima", 0xFF10B981, 0xFF052E16);
+      Button tx = mkBtn("TX ultima", 0xFF10B981, 0xFF052E16);
       tx.setOnClickListener(v -> { if (vault.entries.isEmpty()) { Toast.makeText(this, "Scrivi prima un messaggio", Toast.LENGTH_SHORT).show(); return; } txEntry(vault.entries.get(vault.entries.size() - 1)); });
-      listenBtn = mkBtn(modem.isListening() ? "Stop Ascolto" : "Ascolta Mic", 0xFF1E293B, 0xFFF59E0B);
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.setMargins(dp(8), 0, 0, 0); listenBtn.setLayoutParams(lp);
+      listenBtn = mkBtn(modem.isListening() ? "Stop Mic" : "Ascolta", 0xFF1E293B, 0xFFF59E0B);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.setMargins(dp(6), 0, 0, 0); listenBtn.setLayoutParams(lp);
       listenBtn.setOnClickListener(v -> toggleListen());
-      row.addView(tx); row.addView(listenBtn);
+      Button mb = mkBtn(modem.isSlowMode() ? "Lenta 31b" : "Std 63b", modem.isSlowMode() ? 0xFF1E3A5F : 0xFF1E293B, 0xFF38BDF8);
+      LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-2, -2); lp2.setMargins(dp(6), 0, 0, 0); mb.setLayoutParams(lp2);
+      mb.setOnClickListener(v -> { boolean was = modem.isListening(); if (was) modem.stopListening(); modem.setSlowMode(!modem.isSlowMode()); if (was) new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> { if (!modem.isListening()) modem.startListening(modemCb); renderHeader(); }, 150); renderHeader(); });
+      row.addView(tx); row.addView(listenBtn); row.addView(mb);
     } else {
-      title.setText("Opzioni & Sicurezza · BustaZero v0.2");
+      title.setText("Opzioni & Sicurezza · BustaZero v0.3");
       sub.setText("Vault cifrato AES-256-GCM · PBKDF2-SHA256 · FLAG_SECURE attivo");
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
   }
   private void toggleListen() {
-    if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta Mic"); return; }
+    if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); return; }
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101); return; }
-    modem.startListening(modemCb); if (listenBtn != null) listenBtn.setText("Stop Ascolto");
+    modem.startListening(modemCb); if (listenBtn != null) listenBtn.setText("Stop Mic");
   }
   public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == 101 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) toggleListen(); }
   private void txEntry(BustaStore.Entry e) {
-    try { if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta Mic"); } modem.transmitAsync(BustaCrypto.fromHex(e.hex), modemCb); }
+    try { if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); } modem.transmitAsync(BustaCrypto.fromHex(e.hex), modemCb); }
     catch (Exception ex) { Toast.makeText(this, "Errore HEX: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
   }
   private void sendCurrent() {
