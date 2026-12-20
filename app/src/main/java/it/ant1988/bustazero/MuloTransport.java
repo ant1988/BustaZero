@@ -148,7 +148,7 @@ public class MuloTransport {
     }
   }
   public String startApkServer(final Context ctx, final Listener cb) {
-    String url = "http://" + getLocalIp() + ":" + HTTP_PORT + "/BustaZero-v0.2.apk";
+    String url = "http://" + getLocalIp() + ":" + HTTP_PORT + "/BustaZero-v0.4.apk";
     if (apkRunning) return url;
     apkRunning = true;
     new Thread(() -> {
@@ -160,7 +160,7 @@ public class MuloTransport {
           new Thread(() -> {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream())); OutputStream out = s.getOutputStream(); FileInputStream fis = new FileInputStream(apk)) {
               br.readLine();
-              String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"BustaZero-v0.2.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
+              String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"BustaZero-v0.4.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
               out.write(hdr.getBytes(StandardCharsets.US_ASCII));
               byte[] buf = new byte[8192]; int n;
               while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
