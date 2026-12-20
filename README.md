@@ -28,3 +28,12 @@ If you find BustaZero useful and want to support its development, you can donate
 [![Get it on Obtainium](https://img.shields.io/badge/Get_it_on-Obtainium-6a1b9a?style=for-the-badge&logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fadd%2Fhttps%3A%2F%2Fgithub.com%2Fant1988%2FBustaZero)
 
 Or add manually in Obtainium using the repository URL: `https://github.com/ant1988/BustaZero`
+
+## F-Droid Repository
+
+Add this custom repository in F-Droid, Droid-ify, or Neo Store:
+
+- **Repo URL:** `https://ant1988.github.io/BustaZero/fdroid/repo`
+- **Fingerprint (SHA-256):** `D5B9D262F63A5924E414089828817EF6D7F4B3FB06D2B62121C17AD007CBA04B`
+
+![F-Droid Repo QR](fdroid-repo-qr.png)
