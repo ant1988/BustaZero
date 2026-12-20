@@ -37,3 +37,9 @@ Add this custom repository in F-Droid, Droid-ify, or Neo Store:
 - **Fingerprint (SHA-256):** `D5B9D262F63A5924E414089828817EF6D7F4B3FB06D2B62121C17AD007CBA04B`
 
 ![F-Droid Repo QR](fdroid-repo-qr.png)
+
+## Screenshots
+
+<p align="center">
+<img src="screenshots/01.jpg" width="180" alt="BustaZero 1" /> <img src="screenshots/02.jpg" width="180" alt="BustaZero 2" /> <img src="screenshots/03.jpg" width="180" alt="BustaZero 3" /> <img src="screenshots/04.jpg" width="180" alt="BustaZero 4" /> <img src="screenshots/05.jpg" width="180" alt="BustaZero 5" />
+</p>
