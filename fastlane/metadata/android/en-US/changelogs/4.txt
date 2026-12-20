@@ -1,0 +1,1 @@
+Audio Modem 2.0 (Deflate, VU-Meter, SAF WAV), Bluetooth RFCOMM, Pure-Java QR PNG, Multi-key rooms, Offline ECDH P-256 + SAS, Blind DTN Relay, Decoy Vault and Auto-Lock.
