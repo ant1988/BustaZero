@@ -23,6 +23,8 @@ public class BtTransport {
   private volatile boolean listening = false;
   private BluetoothServerSocket srvSock;
   public boolean isListening() { return listening; }
+  public boolean isEnabled(Context ctx) { BluetoothAdapter ad = adapter(ctx); return ad != null && ad.isEnabled(); }
+  public boolean tryDisable(Context ctx) { try { BluetoothAdapter ad = adapter(ctx); return ad != null && (!ad.isEnabled() || ad.disable()); } catch (SecurityException ignored) { return false; } }
   private static BluetoothAdapter adapter(Context ctx) {
     BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
     return (bm != null) ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();

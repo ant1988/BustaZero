@@ -2,6 +2,7 @@ package it.ant1988.bustazero;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -16,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -31,7 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.util.*;
 public class MainActivity extends Activity {
-  private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203;
+  private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203, REQ_ENABLE_BT = 204;
   private final AudioFskModem modem = new AudioFskModem();
   private final MuloTransport mulo = new MuloTransport();
   private final BtTransport bt = new BtTransport();
@@ -295,7 +297,7 @@ public class MainActivity extends Activity {
       btStatus = sub; sub.setText(btInfo);
       Button bs = mkBtn(bt.isListening() ? "Ferma BT" : "Avvia BT", bt.isListening() ? 0xFF7F1D1D : 0xFF10B981, bt.isListening() ? 0xFFFECACA : 0xFF052E16);
       bs.setOnClickListener(v -> {
-        if (bt.isListening()) { bt.stopServer(); btInfo = "BT fermo"; renderHeader(); }
+        if (bt.isListening()) { stopBtAndPromptRadio(); }
         else ensureBtPerm(() -> { bt.startServer(this, btCb); renderHeader(); });
       });
       Button bp = mkBtn("Sync Peer", 0xFF1E293B, 0xFF38BDF8);
@@ -461,7 +463,25 @@ public class MainActivity extends Activity {
       requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"}, REQ_PERM_BT);
       return;
     }
+    if (!bt.isEnabled(this)) {
+      pendingBtAction = action; suppressNextPauseLock = true;
+      try { startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT); }
+      catch (Exception ex) { suppressNextPauseLock = false; Toast.makeText(this, "Attiva il Bluetooth manualmente", Toast.LENGTH_SHORT).show(); }
+      return;
+    }
     action.run();
+  }
+  private void stopBtAndPromptRadio() {
+    bt.stopServer();
+    boolean off = bt.tryDisable(this);
+    btInfo = off ? "BT fermo (radio spenta)" : "BT fermo (server RFCOMM chiuso)";
+    renderHeader();
+    if (!off && bt.isEnabled(this)) {
+      new AlertDialog.Builder(this).setTitle("Server BT fermato")
+        .setMessage("Android 13+ blocca lo spegnimento automatico del Bluetooth. Vuoi aprire le impostazioni BT per spegnerlo?")
+        .setPositiveButton("Apri BT", (d, w) -> { suppressNextPauseLock = true; try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); } catch (Exception ex) { suppressNextPauseLock = false; } })
+        .setNegativeButton("Lascia acceso", null).show();
+    }
   }
   private void showBtPeerDialog() {
     List<BluetoothDevice> devs = bt.getPairedDevices(this);
@@ -517,6 +537,12 @@ public class MainActivity extends Activity {
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
     suppressNextPauseLock = false;
+    if (req == REQ_ENABLE_BT) {
+      Runnable a = pendingBtAction; pendingBtAction = null;
+      if (res == RESULT_OK && a != null) a.run();
+      else Toast.makeText(this, "Bluetooth non attivato", Toast.LENGTH_SHORT).show();
+      return;
+    }
     if (res != RESULT_OK || data == null || data.getData() == null) return;
     final Uri uri = data.getData();
     if (req == REQ_SAVE_WAV && pendingWavPkt != null) {
@@ -585,7 +611,7 @@ public class MainActivity extends Activity {
   public void onRequestPermissionsResult(int req, String[] p, int[] r) {
     suppressNextPauseLock = false;
     if (req == REQ_PERM_MIC && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) toggleListen();
-    else if (req == REQ_PERM_BT && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED && pendingBtAction != null) { Runnable a = pendingBtAction; pendingBtAction = null; a.run(); }
+    else if (req == REQ_PERM_BT && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED && pendingBtAction != null) { Runnable a = pendingBtAction; pendingBtAction = null; ensureBtPerm(a); }
   }
   private void txEntry(BustaStore.Entry e) {
     try { if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); } modem.transmitAsync(BustaCrypto.fromHex(e.hex), modemCb); }
