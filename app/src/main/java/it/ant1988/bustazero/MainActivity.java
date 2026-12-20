@@ -2,14 +2,17 @@ package it.ant1988.bustazero;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothDevice;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -25,17 +28,20 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 public class MainActivity extends Activity {
-  private static final int REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202;
+  private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203;
   private final AudioFskModem modem = new AudioFskModem();
   private final MuloTransport mulo = new MuloTransport();
+  private final BtTransport bt = new BtTransport();
   private BustaStore.Vault vault = new BustaStore.Vault();
-  private String activeCh = "AUTO", muloInfo = "Mulo fermo · 0 peer", apkUrl = "", lastRsBadge = "RS --";
+  private String activeCh = "AUTO", muloInfo = "Mulo fermo · 0 peer", btInfo = "BT fermo · usa dispositivi associati", apkUrl = "", lastRsBadge = "RS --";
   private byte[] pendingWavPkt = null;
+  private Bitmap pendingQrBmp = null;
+  private Runnable pendingBtAction = null;
   private final Map<String, TextView> railBtns = new LinkedHashMap<>();
   private LinearLayout headerBox, msgList, composer, opzBox, calcOverlay, setupOverlay;
   private ScrollView chatScroll, opzScroll;
   private EditText msgInput;
-  private TextView byteCounter, audioStatus, muloStatus, calcDisp;
+  private TextView byteCounter, audioStatus, muloStatus, btStatus, calcDisp;
   private VuMeterView vuMeter;
   private Button listenBtn;
   private String calcExpr = "0", calcOp = "", calcPin = "";
@@ -57,12 +63,18 @@ public class MainActivity extends Activity {
     public void onMuloStatus(String s) { muloInfo = s; runOnUiThread(() -> { if (muloStatus != null) muloStatus.setText(muloInfo + (apkUrl.isEmpty() ? "" : "\nAPK: " + apkUrl)); }); }
     public void onPeerUpdate(int count, String info) { muloInfo = "Mulo attivo (" + count + " peer) · " + info; runOnUiThread(() -> { if (muloStatus != null) muloStatus.setText(muloInfo + (apkUrl.isEmpty() ? "" : "\nAPK: " + apkUrl)); }); }
     public void onPacketReceived(byte[] pkt, String fromIp) { runOnUiThread(() -> ingestPacket(pkt, "MULO:" + fromIp)); }
-    public List<byte[]> getLocalPackets() {
-      List<byte[]> out = new ArrayList<>();
-      synchronized (vault) { for (BustaStore.Entry e : vault.entries) { try { out.add(BustaCrypto.fromHex(e.hex)); } catch (Exception ignored) {} } }
-      return out;
-    }
+    public List<byte[]> getLocalPackets() { return collectLocalPackets(); }
   };
+  private final BtTransport.Listener btCb = new BtTransport.Listener() {
+    public void onBtStatus(String s) { btInfo = s; runOnUiThread(() -> { if (btStatus != null) btStatus.setText(btInfo); }); }
+    public void onBtPacket(byte[] pkt, String peer) { runOnUiThread(() -> ingestPacket(pkt, "BT:" + peer)); }
+    public List<byte[]> getLocalPackets() { return collectLocalPackets(); }
+  };
+  private List<byte[]> collectLocalPackets() {
+    List<byte[]> out = new ArrayList<>();
+    synchronized (vault) { for (BustaStore.Entry e : vault.entries) { try { out.add(BustaCrypto.fromHex(e.hex)); } catch (Exception ignored) {} } }
+    return out;
+  }
   private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
   private GradientDrawable box(int bg, int stroke, int rad) {
     GradientDrawable g = new GradientDrawable(); g.setColor(bg); g.setCornerRadius(dp(rad));
@@ -78,16 +90,16 @@ public class MainActivity extends Activity {
     main.setOrientation(LinearLayout.HORIZONTAL); main.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     LinearLayout rail = new LinearLayout(this);
     rail.setOrientation(LinearLayout.VERTICAL); rail.setBackgroundColor(0xFF0E141B);
-    rail.setPadding(dp(6), dp(12), dp(6), dp(12)); rail.setLayoutParams(new LinearLayout.LayoutParams(dp(68), -1));
+    rail.setPadding(dp(6), dp(10), dp(6), dp(10)); rail.setLayoutParams(new LinearLayout.LayoutParams(dp(68), -1));
     TextView logo = new TextView(this);
     logo.setText("BZ"); logo.setTextColor(0xFF10B981); logo.setTextSize(18); logo.setTypeface(Typeface.DEFAULT_BOLD);
-    logo.setGravity(Gravity.CENTER); logo.setPadding(0, dp(4), 0, dp(12)); rail.addView(logo);
-    String[][] tabs = {{"AUTO","AUTO"},{"MULO","MULO"},{"AUDIO","AUDIO"},{"OPZ","OPZ"}};
+    logo.setGravity(Gravity.CENTER); logo.setPadding(0, dp(4), 0, dp(10)); rail.addView(logo);
+    String[][] tabs = {{"AUTO","AUTO"},{"MULO","MULO"},{"BT","BT"},{"AUDIO","AUDIO"},{"OPZ","OPZ"}};
     for (String[] t : tabs) {
       TextView tb = new TextView(this);
       tb.setText(t[1]); tb.setGravity(Gravity.CENTER); tb.setTextSize(11); tb.setTypeface(Typeface.DEFAULT_BOLD);
-      tb.setPadding(dp(2), dp(14), dp(2), dp(14));
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, dp(4), 0, dp(4)); tb.setLayoutParams(lp);
+      tb.setPadding(dp(2), dp(12), dp(2), dp(12));
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, dp(3), 0, dp(3)); tb.setLayoutParams(lp);
       final String id = t[0]; tb.setOnClickListener(v -> selectChannel(id));
       railBtns.put(id, tb); rail.addView(tb);
     }
@@ -95,7 +107,7 @@ public class MainActivity extends Activity {
     TextView hideBtn = new TextView(this);
     hideBtn.setText("CALC"); hideBtn.setGravity(Gravity.CENTER); hideBtn.setTextSize(11); hideBtn.setTypeface(Typeface.DEFAULT_BOLD);
     hideBtn.setTextColor(0xFFFCA5A5); hideBtn.setBackground(box(0xFF2B1418, 0xFF7F1D1D, 10)); hideBtn.setPadding(dp(2), dp(12), dp(2), dp(12));
-    hideBtn.setOnClickListener(v -> { modem.stopAll(); mulo.stopAll(); apkUrl = ""; calcExpr = "0"; calcOp = ""; calcPin = ""; calcReset = false; calcDisp.setText("0"); calcOverlay.setVisibility(View.VISIBLE); });
+    hideBtn.setOnClickListener(v -> { modem.stopAll(); mulo.stopAll(); bt.stopServer(); apkUrl = ""; calcExpr = "0"; calcOp = ""; calcPin = ""; calcReset = false; calcDisp.setText("0"); calcOverlay.setVisibility(View.VISIBLE); });
     rail.addView(hideBtn);
     LinearLayout right = new LinearLayout(this); right.setOrientation(LinearLayout.VERTICAL); right.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1f));
     headerBox = new LinearLayout(this); headerBox.setOrientation(LinearLayout.VERTICAL); headerBox.setBackgroundColor(0xFF121821); headerBox.setPadding(dp(12), dp(10), dp(12), dp(10)); right.addView(headerBox);
@@ -133,7 +145,12 @@ public class MainActivity extends Activity {
   }
   private Button mkBtn(String txt, int bg, int fg) {
     Button b = new Button(this); b.setText(txt); b.setTextColor(fg); b.setTextSize(12); b.setAllCaps(false);
-    b.setBackground(box(bg, 0, 8)); b.setPadding(dp(10), dp(6), dp(10), dp(6));
+    b.setBackground(box(bg, 0, 8)); b.setPadding(dp(9), dp(6), dp(9), dp(6));
+    b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); return b;
+  }
+  private Button mkMiniBtn(String txt, int bg, int fg) {
+    Button b = new Button(this); b.setText(txt); b.setTextColor(fg); b.setTextSize(11); b.setAllCaps(false);
+    b.setBackground(box(bg, 0, 7)); b.setPadding(dp(6), dp(5), dp(6), dp(5));
     b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); return b;
   }
   private LinearLayout buildSetup() {
@@ -170,14 +187,14 @@ public class MainActivity extends Activity {
     renderHeader();
   }
   private void renderHeader() {
-    headerBox.removeAllViews(); muloStatus = null; audioStatus = null; vuMeter = null;
+    headerBox.removeAllViews(); muloStatus = null; audioStatus = null; btStatus = null; vuMeter = null;
     TextView title = new TextView(this); title.setTextColor(0xFFE5E7EB); title.setTextSize(15); title.setTypeface(Typeface.DEFAULT_BOLD);
     TextView sub = new TextView(this); sub.setTextColor(0xFF94A3B8); sub.setTextSize(12); sub.setPadding(0, dp(2), 0, dp(6));
     headerBox.addView(title); headerBox.addView(sub);
     LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
     if ("AUTO".equals(activeCh)) {
       title.setText("Canale AUTO · Vault AES-256-GCM");
-      sub.setText("Buste in coda: " + vault.entries.size() + " · Mulo: " + (mulo.isRunning() ? "ON" : "OFF") + " · MTU 250B · Auto-ZIP");
+      sub.setText("Buste: " + vault.entries.size() + " · Mulo:" + (mulo.isRunning() ? "ON" : "OFF") + " · BT:" + (bt.isListening() ? "ON" : "OFF") + " · Auto-ZIP");
       Button imp = mkBtn("Importa HEX", 0xFF1E293B, 0xFF38BDF8); imp.setOnClickListener(v -> showImportDialog("AUTO")); row.addView(imp);
     } else if ("MULO".equals(activeCh)) {
       title.setText("Modulo MULO · Sync Wi-Fi / Hotspot P2P");
@@ -191,6 +208,21 @@ public class MainActivity extends Activity {
       LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-2, -2); lp2.setMargins(dp(6), 0, 0, 0); bi.setLayoutParams(lp2);
       bi.setOnClickListener(v -> showImportDialog("MULO"));
       row.addView(bm); row.addView(ba); row.addView(bi);
+    } else if ("BT".equals(activeCh)) {
+      title.setText("Modulo BT · Sync Bluetooth RFCOMM");
+      btStatus = sub; sub.setText(btInfo);
+      Button bs = mkBtn(bt.isListening() ? "Ferma BT" : "Avvia BT", bt.isListening() ? 0xFF7F1D1D : 0xFF10B981, bt.isListening() ? 0xFFFECACA : 0xFF052E16);
+      bs.setOnClickListener(v -> {
+        if (bt.isListening()) { bt.stopServer(); btInfo = "BT fermo"; renderHeader(); }
+        else ensureBtPerm(() -> { bt.startServer(this, btCb); renderHeader(); });
+      });
+      Button bp = mkBtn("Sync Peer", 0xFF1E293B, 0xFF38BDF8);
+      LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(-2, -2); lp1.setMargins(dp(6), 0, 0, 0); bp.setLayoutParams(lp1);
+      bp.setOnClickListener(v -> ensureBtPerm(this::showBtPeerDialog));
+      Button bi = mkBtn("HEX", 0xFF1E293B, 0xFFF59E0B);
+      LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-2, -2); lp2.setMargins(dp(6), 0, 0, 0); bi.setLayoutParams(lp2);
+      bi.setOnClickListener(v -> showImportDialog("BT"));
+      row.addView(bs); row.addView(bp); row.addView(bi);
     } else if ("AUDIO".equals(activeCh)) {
       String spd = modem.isSlowMode() ? "31b" : "63b";
       title.setText("Modem FSK 2.0 · RS-FEC · " + spd);
@@ -219,9 +251,50 @@ public class MainActivity extends Activity {
       return;
     } else {
       title.setText("Opzioni & Sicurezza · BustaZero v0.4-dev");
-      sub.setText("Vault cifrato AES-256-GCM · PBKDF2-SHA256 · Deflate · FLAG_SECURE");
+      sub.setText("AES-256-GCM · Deflate · BT RFCOMM · QR · FLAG_SECURE");
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
+  }
+  private void ensureBtPerm(Runnable action) {
+    if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED) {
+      pendingBtAction = action;
+      requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"}, REQ_PERM_BT);
+      return;
+    }
+    action.run();
+  }
+  private void showBtPeerDialog() {
+    List<BluetoothDevice> devs = bt.getPairedDevices(this);
+    if (devs.isEmpty()) { Toast.makeText(this, "Attiva BT e associa prima il telefono peer nelle impostazioni Android", Toast.LENGTH_LONG).show(); return; }
+    String[] labels = new String[devs.size()];
+    for (int i = 0; i < devs.size(); i++) {
+      String n = "Dispositivo"; try { String dn = devs.get(i).getName(); if (dn != null && !dn.isEmpty()) n = dn; } catch (Exception ignored) {}
+      labels[i] = n + " (" + devs.get(i).getAddress() + ")";
+    }
+    new AlertDialog.Builder(this).setTitle("Sync Bluetooth con peer associato")
+      .setItems(labels, (d, which) -> bt.syncWithDevice(this, devs.get(which), btCb))
+      .setNegativeButton("Annulla", null).show();
+  }
+  private void showQrDialog(BustaStore.Entry e) {
+    try {
+      QrEncoder.Result qr = QrEncoder.encode(e.hex);
+      final Bitmap bmp = QrEncoder.toBitmap(qr, 680);
+      LinearLayout lay = new LinearLayout(this); lay.setOrientation(LinearLayout.VERTICAL); lay.setGravity(Gravity.CENTER_HORIZONTAL); lay.setPadding(dp(16), dp(12), dp(16), dp(8));
+      ImageView iv = new ImageView(this); iv.setImageBitmap(bmp); iv.setAdjustViewBounds(true);
+      iv.setLayoutParams(new LinearLayout.LayoutParams(dp(260), dp(260)));
+      TextView info = new TextView(this); info.setText("Busta " + e.id + " · " + e.bytes + "B · QR v" + qr.version + " (" + qr.mode + ")\nScansiona e incolla in Importa HEX");
+      info.setTextColor(0xFF94A3B8); info.setTextSize(11); info.setGravity(Gravity.CENTER); info.setPadding(0, dp(10), 0, 0);
+      lay.addView(iv); lay.addView(info);
+      new AlertDialog.Builder(this).setTitle("QR Code Busta Cifrata").setView(lay)
+        .setPositiveButton("Salva PNG", (d, w) -> {
+          pendingQrBmp = bmp;
+          Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+          it.addCategory(Intent.CATEGORY_OPENABLE); it.setType("image/png");
+          it.putExtra(Intent.EXTRA_TITLE, "busta_" + e.id + "_qr.png");
+          startActivityForResult(it, REQ_SAVE_PNG);
+        })
+        .setNegativeButton("Chiudi", null).show();
+    } catch (Exception ex) { Toast.makeText(this, "Errore QR: " + ex.getMessage(), Toast.LENGTH_LONG).show(); }
   }
   private void startExportWav(BustaStore.Entry e) {
     try {
@@ -260,6 +333,17 @@ public class MainActivity extends Activity {
           runOnUiThread(() -> Toast.makeText(this, "Errore salvataggio WAV: " + ex.getMessage(), Toast.LENGTH_LONG).show());
         }
       }).start();
+    } else if (req == REQ_SAVE_PNG && pendingQrBmp != null) {
+      final Bitmap bmp = pendingQrBmp;
+      new Thread(() -> {
+        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+          if (os == null) throw new Exception("Impossibile aprire file");
+          bmp.compress(Bitmap.CompressFormat.PNG, 100, os); os.flush();
+          runOnUiThread(() -> Toast.makeText(this, "QR PNG salvato", Toast.LENGTH_SHORT).show());
+        } catch (Exception ex) {
+          runOnUiThread(() -> Toast.makeText(this, "Errore PNG: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+        }
+      }).start();
     } else if (req == REQ_OPEN_WAV) {
       if (audioStatus != null) audioStatus.setText("Decodifica WAV in corso...");
       new Thread(() -> {
@@ -293,10 +377,13 @@ public class MainActivity extends Activity {
   }
   private void toggleListen() {
     if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); return; }
-    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101); return; }
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERM_MIC); return; }
     modem.startListening(modemCb); if (listenBtn != null) listenBtn.setText("Stop Mic");
   }
-  public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == 101 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) toggleListen(); }
+  public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+    if (req == REQ_PERM_MIC && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) toggleListen();
+    else if (req == REQ_PERM_BT && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED && pendingBtAction != null) { Runnable a = pendingBtAction; pendingBtAction = null; a.run(); }
+  }
   private void txEntry(BustaStore.Entry e) {
     try { if (modem.isListening()) { modem.stopListening(); if (listenBtn != null) listenBtn.setText("Ascolta"); } modem.transmitAsync(BustaCrypto.fromHex(e.hex), modemCb); }
     catch (Exception ex) { Toast.makeText(this, "Errore HEX: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
@@ -340,20 +427,22 @@ public class MainActivity extends Activity {
     for (BustaStore.Entry e : vault.entries) {
       LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
       card.setBackground(box(e.incoming ? 0xFF182230 : 0xFF102A22, e.incoming ? 0xFF2B3A4E : 0xFF1D4D3D, 12)); card.setPadding(dp(10), dp(8), dp(10), dp(8));
-      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2); clp.setMargins(e.incoming ? 0 : dp(20), dp(4), e.incoming ? dp(20) : 0, dp(4)); card.setLayoutParams(clp);
+      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2); clp.setMargins(e.incoming ? 0 : dp(16), dp(4), e.incoming ? dp(16) : 0, dp(4)); card.setLayoutParams(clp);
       TextView meta = new TextView(this); meta.setText((e.incoming ? "RX" : "TX") + " · " + e.channel + " · " + e.bytes + "/250B · " + e.status + " · " + e.time); meta.setTextColor(0xFF94A3B8); meta.setTextSize(10);
       TextView body = new TextView(this); body.setText(e.text); body.setTextColor(0xFFE5E7EB); body.setTextSize(14); body.setPadding(0, dp(4), 0, dp(6));
       TextView hexView = new TextView(this); hexView.setText("ID:" + e.id + " | " + e.hex); hexView.setTypeface(Typeface.MONOSPACE); hexView.setTextColor(0xFF38BDF8); hexView.setTextSize(10);
       hexView.setBackground(box(0xFF0B0F14, 0xFF1E293B, 6)); hexView.setPadding(dp(6), dp(4), dp(6), dp(4)); hexView.setVisibility(View.GONE);
       LinearLayout act = new LinearLayout(this); act.setOrientation(LinearLayout.HORIZONTAL); act.setPadding(0, dp(4), 0, 0);
-      Button bHex = mkBtn("HEX", 0xFF1E293B, 0xFF38BDF8); bHex.setOnClickListener(v -> hexView.setVisibility(hexView.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-      Button bCopy = mkBtn("Copia", 0xFF1E293B, 0xFFE5E7EB); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(5), 0, 0, 0); bCopy.setLayoutParams(m1);
+      Button bHex = mkMiniBtn("HEX", 0xFF1E293B, 0xFF38BDF8); bHex.setOnClickListener(v -> hexView.setVisibility(hexView.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+      Button bCopy = mkMiniBtn("Copia", 0xFF1E293B, 0xFFE5E7EB); LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(-2, -2); m1.setMargins(dp(4), 0, 0, 0); bCopy.setLayoutParams(m1);
       bCopy.setOnClickListener(v -> { ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("BustaZero", e.hex)); Toast.makeText(this, "HEX copiato (" + e.bytes + "B)", Toast.LENGTH_SHORT).show(); });
-      Button bTx = mkBtn("TX", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(5), 0, 0, 0); bTx.setLayoutParams(m2);
+      Button bQr = mkMiniBtn("QR", 0xFF1E293B, 0xFFC084FC); LinearLayout.LayoutParams mq = new LinearLayout.LayoutParams(-2, -2); mq.setMargins(dp(4), 0, 0, 0); bQr.setLayoutParams(mq);
+      bQr.setOnClickListener(v -> showQrDialog(e));
+      Button bTx = mkMiniBtn("TX", 0xFF1E293B, 0xFF10B981); LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(-2, -2); m2.setMargins(dp(4), 0, 0, 0); bTx.setLayoutParams(m2);
       bTx.setOnClickListener(v -> { selectChannel("AUDIO"); txEntry(e); });
-      Button bWav = mkBtn("WAV", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(-2, -2); m3.setMargins(dp(5), 0, 0, 0); bWav.setLayoutParams(m3);
+      Button bWav = mkMiniBtn("WAV", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams m3 = new LinearLayout.LayoutParams(-2, -2); m3.setMargins(dp(4), 0, 0, 0); bWav.setLayoutParams(m3);
       bWav.setOnClickListener(v -> startExportWav(e));
-      act.addView(bHex); act.addView(bCopy); act.addView(bTx); act.addView(bWav); card.addView(meta); card.addView(body); card.addView(hexView); card.addView(act); msgList.addView(card);
+      act.addView(bHex); act.addView(bCopy); act.addView(bQr); act.addView(bTx); act.addView(bWav); card.addView(meta); card.addView(body); card.addView(hexView); card.addView(act); msgList.addView(card);
     }
     chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
   }
@@ -380,7 +469,7 @@ public class MainActivity extends Activity {
     opzBox.addView(save); opzBox.addView(wipe);
   }
   private void doWipe(boolean lockForever) {
-    modem.stopAll(); mulo.stopAll(); apkUrl = "";
+    modem.stopAll(); mulo.stopAll(); bt.stopServer(); apkUrl = "";
     if (lockForever) {
       BustaStore.hardLockWipe(this);
       synchronized (vault) { vault.pass = ""; vault.entries.clear(); }
@@ -452,5 +541,5 @@ public class MainActivity extends Activity {
     }
     calcDisp.setText(calcExpr);
   }
-  protected void onDestroy() { modem.stopAll(); mulo.stopAll(); super.onDestroy(); }
+  protected void onDestroy() { modem.stopAll(); mulo.stopAll(); bt.stopServer(); super.onDestroy(); }
 }
