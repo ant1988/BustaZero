@@ -3,10 +3,11 @@
 Offline encrypted store-and-forward messenger for Android (zero external dependencies, GPL-3.0-or-later).
 
 ## Architecture
-- **Envelope format (max 250 B):** `0xB0` + TTL (1B) + ID (4B) + IV (12B) + AES-256-GCM ciphertext + 16B tag (AAD over header). Ready for narrow-band transports.
-- **Mulo P2P:** UDP broadcast discovery (`45888`), TCP queue sync (`45889`, blind relay supported), and local HTTP APK sharing (`8088`).
-- **Acoustic FSK Modem:** 1200/2200 Hz CPFSK via `AudioTrack` / `AudioRecord` (Goertzel demodulator, UART 8N1, CRC-16/CCITT).
-- **Physical security:** First-run setup wizard (no hardcoded PINs/keys), salted PBKDF2 PIN hashes, encrypted `buste_vault.bin`, `FLAG_SECURE`, calculator disguise (`AC`, `DEL`, `%`, operators, single `=`), clean wipe PIN and irreversible panic wipe.
+- **Envelope format (max 250 B):** `0xB0` (raw) / `0xB1` (auto-Deflate) + TTL (1B) + ID (4B) + IV (12B) + AES-256-GCM ciphertext + 16B tag (AAD over header); `0xB2` for offline ECDH P-256 key exchange with 8-char SAS verification.
+- **Multi-key & Blind DTN Relay:** Multiple rooms/contacts with automatic decryption, blind store-and-forward queue with configurable TTL (`4h`/`8h`/`24h`/`72h`) and automatic expiration.
+- **Mulo Wi-Fi P2P & Bluetooth RFCOMM:** UDP broadcast discovery (`45888`), TCP queue sync (`45889`), Bluetooth Classic RFCOMM sync with paired peers, local HTTP APK sharing (`8088`), and pure-Java ISO/IEC 18004 QR Code generator (with SAF PNG export).
+- **Acoustic FSK Modem 2.0:** 1200/2200 Hz CPFSK via `AudioTrack` / `AudioRecord` (63/31 baud, interleaved Reed-Solomon FEC, CRC-16/CCITT, live `Canvas` VU-Meter, SAF `.wav` export/import).
+- **Physical security & Plausible Deniability:** First-run setup wizard (no hardcoded PINs/keys), salted PBKDF2 PIN hashes, encrypted `buste_vault.bin`, optional Duress PIN unlocking an isolated decoy vault (`buste_decoy.bin`), instant auto-lock on `onPause` + inactivity timer, `FLAG_SECURE`, calculator disguise, clean wipe PIN and irreversible panic wipe.
 
 ## Build
 - **Standard Gradle (F-Droid):** `gradle assembleRelease`
