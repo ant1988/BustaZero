@@ -41,7 +41,7 @@ public class QrEncoder {
       int payloadBits = alnum ? ((text.length() / 2) * 11 + (text.length() % 2) * 6) : (raw.length * 8);
       if (4 + ccBits + payloadBits <= dataCapBits) { ver = v; break; }
     }
-    if (ver < 0) throw new IllegalArgumentException("Testo troppo lungo per QR v1-13");
+    if (ver < 0) throw new IllegalArgumentException(BustaStore.tr("Testo troppo lungo per QR v1-13","Text too long for QR v1-13"));
     int[] t = EC_L[ver];
     int ecLen = t[0], g1 = t[1], d1 = t[2], g2 = t[3], d2 = t[4];
     int totalData = g1 * d1 + g2 * d2, maxBits = totalData * 8;

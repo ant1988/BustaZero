@@ -80,7 +80,7 @@ public class MuloTransport {
   public void startMulo(final Listener cb) {
     if (running) return;
     running = true; peers.clear(); lastSync.clear();
-    cb.onMuloStatus("Mulo attivo (beacon opaco) · IP " + getLocalIp() + " · ID " + nodeId);
+    cb.onMuloStatus(BustaStore.tr("Mulo attivo (beacon opaco) · IP ","Mulo active (opaque beacon) · IP ") + getLocalIp() + " · ID " + nodeId);
     new Thread(() -> runTcpServer(cb)).start();
     new Thread(() -> runUdpListener(cb)).start();
     new Thread(() -> runUdpBeacon(cb)).start();
@@ -173,7 +173,7 @@ public class MuloTransport {
       } catch (Exception ignored) {}
       long now = System.currentTimeMillis();
       boolean chg = peers.entrySet().removeIf(e -> now - e.getValue() > 15000);
-      if (chg) cb.onPeerUpdate(peers.size(), peers.isEmpty() ? "Nessun peer vicino" : "Peer: " + peers.keySet());
+      if (chg) cb.onPeerUpdate(peers.size(), peers.isEmpty() ? BustaStore.tr("Nessun peer vicino","No nearby peers") : "Peer: " + peers.keySet());
       try { Thread.sleep(3000); } catch (InterruptedException ignored) { break; }
     }
   }

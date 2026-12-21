@@ -42,19 +42,19 @@ public class BtTransport {
   public void startServer(final Context ctx, final Listener cb) {
     if (listening) return;
     final BluetoothAdapter ad = adapter(ctx);
-    if (ad == null) { cb.onBtStatus("Bluetooth non presente sul dispositivo"); return; }
-    if (!ad.isEnabled()) { cb.onBtStatus("Attiva prima il Bluetooth di sistema"); return; }
+    if (ad == null) { cb.onBtStatus(BustaStore.tr("Bluetooth non presente sul dispositivo","Bluetooth not available on device")); return; }
+    if (!ad.isEnabled()) { cb.onBtStatus(BustaStore.tr("Attiva prima il Bluetooth di sistema","Enable system Bluetooth first")); return; }
     listening = true;
     new Thread(() -> {
       try {
         srvSock = ad.listenUsingRfcommWithServiceRecord("SerialPortService", BZ_UUID);
-        cb.onBtStatus("BT RFCOMM in ascolto (" + ad.getName() + ")...");
+        cb.onBtStatus(BustaStore.tr("BT RFCOMM in ascolto (","BT RFCOMM listening (") + ad.getName() + ")...");
         while (listening) {
           final BluetoothSocket s = srvSock.accept();
           new Thread(() -> handleServerClient(s, cb)).start();
         }
       } catch (SecurityException se) {
-        cb.onBtStatus("Permesso Bluetooth negato");
+        cb.onBtStatus(BustaStore.tr("Permesso Bluetooth negato","Bluetooth permission denied"));
       } catch (Exception e) {
         if (listening) cb.onBtStatus("BT server err: " + e.getMessage());
       } finally {
@@ -85,7 +85,7 @@ public class BtTransport {
       }
       for (byte[] p : cb.getLocalPackets()) { out.writeShort(p.length); out.write(p); tx++; }
       out.writeShort(0); out.flush();
-      cb.onBtStatus("Sync BT OK con " + name + " (RX " + rx + " · TX " + tx + ")");
+      cb.onBtStatus(BustaStore.tr("Sync BT OK con ","BT sync OK with ") + name + " (RX " + rx + " · TX " + tx + ")");
     } catch (Exception e) {
       cb.onBtStatus("BT RX err (" + name + "): " + e.getMessage());
     } finally { try { s.close(); } catch (Exception ignored) {} }
@@ -98,7 +98,7 @@ public class BtTransport {
       try {
         BluetoothAdapter ad = adapter(ctx);
         if (ad != null) { try { ad.cancelDiscovery(); } catch (Exception ignored) {} }
-        cb.onBtStatus("Connessione RFCOMM a " + name + "...");
+        cb.onBtStatus(BustaStore.tr("Connessione RFCOMM a ","RFCOMM connecting to ") + name + "...");
         s = dev.createRfcommSocketToServiceRecord(BZ_UUID);
         s.connect();
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
@@ -113,11 +113,11 @@ public class BtTransport {
           byte[] pkt = new byte[len]; in.readFully(pkt);
           cb.onBtPacket(pkt, name); rx++;
         }
-        cb.onBtStatus("Sync BT OK con " + name + " (TX " + tx + " · RX " + rx + ")");
+        cb.onBtStatus(BustaStore.tr("Sync BT OK con ","BT sync OK with ") + name + " (TX " + tx + " · RX " + rx + ")");
       } catch (SecurityException se) {
-        cb.onBtStatus("Permesso Bluetooth negato");
+        cb.onBtStatus(BustaStore.tr("Permesso Bluetooth negato","Bluetooth permission denied"));
       } catch (Exception e) {
-        cb.onBtStatus("Sync BT fallito (" + name + "): " + e.getMessage());
+        cb.onBtStatus(BustaStore.tr("Sync BT fallito (","BT sync failed (") + name + "): " + e.getMessage());
       } finally { try { if (s != null) s.close(); } catch (Exception ignored) {} }
     }).start();
   }

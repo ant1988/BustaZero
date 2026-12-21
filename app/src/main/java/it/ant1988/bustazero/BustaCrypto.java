@@ -136,7 +136,7 @@ public class BustaCrypto {
         int n = inf.inflate(buf);
         if (n == 0) { if (inf.needsInput() || inf.needsDictionary()) break; }
         else {
-          if (baos.size() + n > 4096) throw new IllegalArgumentException("Payload compresso troppo grande");
+          if (baos.size() + n > 4096) throw new IllegalArgumentException(BustaStore.tr("Payload compresso troppo grande","Compressed payload too large"));
           baos.write(buf, 0, n);
         }
       }
@@ -159,7 +159,7 @@ public class BustaCrypto {
       if (comp.length < raw.length) { plain = comp; magic = (byte) 0xB1; }
     }
     int maxP = obfuscate ? MAX_PLAIN_OBF : MAX_PLAIN;
-    if (plain.length > maxP) throw new IllegalArgumentException("Troppo lungo: " + plain.length + "/" + maxP + "B");
+    if (plain.length > maxP) throw new IllegalArgumentException(BustaStore.tr("Troppo lungo: ","Too long: ") + plain.length + "/" + maxP + "B");
     byte[] id = randomBytes(4), iv = randomBytes(12);
     byte[] aad = new byte[]{magic, (byte)(ttl & 0xFF), id[0], id[1], id[2], id[3]};
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -188,18 +188,18 @@ public class BustaCrypto {
     return out;
   }
   public static String unpackClear(byte[] pkt) {
-    if (!isClearPacket(pkt)) throw new IllegalArgumentException("Pacchetto OM non valido");
+    if (!isClearPacket(pkt)) throw new IllegalArgumentException(BustaStore.tr("Pacchetto OM non valido","Invalid OM packet"));
     int total = pkt.length;
     int gotCrc = ((pkt[total - 2] & 0xFF) << 8) | (pkt[total - 1] & 0xFF);
-    if (gotCrc != crc16(pkt, 0, total - 2)) throw new IllegalArgumentException("CRC OM non valido");
+    if (gotCrc != crc16(pkt, 0, total - 2)) throw new IllegalArgumentException(BustaStore.tr("CRC OM non valido","Invalid OM CRC"));
     int tLen = ((pkt[6] & 0xFF) << 8) | (pkt[7] & 0xFF);
-    if (tLen < 1 || 8 + tLen + 2 > total) throw new IllegalArgumentException("Lunghezza OM corrotta");
+    if (tLen < 1 || 8 + tLen + 2 > total) throw new IllegalArgumentException(BustaStore.tr("Lunghezza OM corrotta","Corrupted OM length"));
     return new String(pkt, 8, tLen, StandardCharsets.UTF_8);
   }
   public static String unpack(byte[] pkt, String pass) throws Exception {
-    if (pkt == null || pkt.length < HEADER_LEN + TAG_LEN || pkt.length > MAX_BYTES) throw new IllegalArgumentException("Lunghezza busta non valida");
+    if (pkt == null || pkt.length < HEADER_LEN + TAG_LEN || pkt.length > MAX_BYTES) throw new IllegalArgumentException(BustaStore.tr("Lunghezza busta non valida","Invalid envelope length"));
     int magic = pkt[0] & 0xFF;
-    if (magic != 0xB0 && magic != 0xB1) throw new IllegalArgumentException("Header non valido");
+    if (magic != 0xB0 && magic != 0xB1) throw new IllegalArgumentException(BustaStore.tr("Header non valido","Invalid header"));
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(Cipher.DECRYPT_MODE, key(pass), new GCMParameterSpec(128, Arrays.copyOfRange(pkt, 6, 18)));
     c.updateAAD(Arrays.copyOfRange(pkt, 0, 6));
@@ -240,7 +240,7 @@ public class BustaCrypto {
   }
   public static byte[] fromHex(String s) {
     String cl = s.replaceAll("[^0-9A-Fa-f]", "");
-    if (cl.length() < 2 || (cl.length() % 2) != 0) throw new IllegalArgumentException("HEX non valido");
+    if (cl.length() < 2 || (cl.length() % 2) != 0) throw new IllegalArgumentException(BustaStore.tr("HEX non valido","Invalid HEX"));
     byte[] out = new byte[cl.length() / 2];
     for (int i = 0; i < out.length; i++) out[i] = (byte) Integer.parseInt(cl.substring(i * 2, i * 2 + 2), 16);
     return out;

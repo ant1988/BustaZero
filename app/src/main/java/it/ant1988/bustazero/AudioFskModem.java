@@ -105,7 +105,7 @@ public class AudioFskModem {
           at.write(pcm, off, Math.min(4096, pcm.length - off));
         }
       } catch (Exception e) {
-        cb.onStatus("Errore TX: " + e.getMessage());
+        cb.onStatus(BustaStore.tr("Errore TX: ","TX error: ") + e.getMessage());
       } finally {
         if (at != null) { try { at.stop(); at.release(); } catch (Exception ignored) {} }
         transmitting = false;
@@ -159,8 +159,8 @@ public class AudioFskModem {
             int b = curByte & 0xFF;
             if (fState == 0) { if (b == 0x55) fState = 1; }
             else if (fState == 1) {
-              if (b == 0xA3) { fState = 2; if (cb != null) cb.onStatus("Sync FSK v0.2 agganciato..."); }
-              else if (b == 0xA4) { fState = 4; hdrIdx = 0; if (cb != null) cb.onStatus("Sync FSK RS agganciato..."); }
+              if (b == 0xA3) { fState = 2; if (cb != null) cb.onStatus(BustaStore.tr("Sync FSK v0.2 agganciato...","FSK v0.2 sync locked...")); }
+              else if (b == 0xA4) { fState = 4; hdrIdx = 0; if (cb != null) cb.onStatus(BustaStore.tr("Sync FSK RS agganciato...","FSK RS sync locked...")); }
               else if (b != 0x55) fState = 0;
             } else if (fState == 2) {
               if (b >= 34 && b <= 250) { fLen = b; fBuf = new byte[fLen + 3]; fBuf[0] = (byte) b; fIdx = 1; fState = 3; }
@@ -171,7 +171,7 @@ public class AudioFskModem {
                 int got = ((fBuf[fLen + 1] & 0xFF) << 8) | (fBuf[fLen + 2] & 0xFF);
                 int exp = BustaCrypto.crc16(fBuf, 0, fLen + 1);
                 if (got == exp) { if (cb != null) cb.onPacket(Arrays.copyOfRange(fBuf, 1, fLen + 1), -1); }
-                else if (cb != null) cb.onStatus("CRC errato (" + fLen + "B) - riprova");
+                else if (cb != null) cb.onStatus(BustaStore.tr("CRC errato (","Bad CRC (") + fLen + BustaStore.tr("B) - riprova","B) - retry"));
                 fState = 0;
               }
             } else if (fState == 4) {
@@ -180,7 +180,7 @@ public class AudioFskModem {
                 int l0 = hdr[0], l1 = hdr[1], l2 = hdr[2];
                 int maj = (l0 == l1 || l0 == l2) ? l0 : (l1 == l2 ? l1 : -1);
                 if (maj >= 34 && maj <= 250) { fLen = maj; fBuf = new byte[fLen + 35]; fIdx = 0; fState = 5; }
-                else { if (cb != null) cb.onStatus("Header RS corrotto - riprova"); fState = 0; }
+                else { if (cb != null) cb.onStatus(BustaStore.tr("Header RS corrotto - riprova","Corrupted RS header - retry")); fState = 0; }
               }
             } else if (fState == 5) {
               fBuf[fIdx++] = (byte) b;
@@ -193,11 +193,11 @@ public class AudioFskModem {
                   int exp = BustaCrypto.crc16(out, 0, fLen + 1);
                   if (got == exp) {
                     if (cb != null) {
-                      cb.onStatus(corr > 0 ? ("RX RS OK (" + corr + "/16B corretti)") : "RX RS OK (0/16 errori)");
+                      cb.onStatus(corr > 0 ? ("RX RS OK (" + corr + BustaStore.tr("/16B corretti)","/16B fixed)")) : BustaStore.tr("RX RS OK (0/16 errori)","RX RS OK (0/16 errors)"));
                       cb.onPacket(Arrays.copyOfRange(out, 1, fLen + 1), corr);
                     }
-                  } else if (cb != null) cb.onStatus("CRC errato dopo RS (" + fLen + "B)");
-                } else if (cb != null) cb.onStatus("Troppi errori RS (" + fLen + "B)");
+                  } else if (cb != null) cb.onStatus(BustaStore.tr("CRC errato dopo RS (","Bad CRC after RS (") + fLen + "B)");
+                } else if (cb != null) cb.onStatus(BustaStore.tr("Troppi errori RS (","Too many RS errors (") + fLen + "B)");
                 fState = 0;
               }
             }
@@ -223,7 +223,7 @@ public class AudioFskModem {
   public static WavDecodeResult decodeWav(byte[] wav) {
     WavDecodeResult err = new WavDecodeResult();
     if (wav == null || wav.length < 44 || wav[0]!=82 || wav[1]!=73 || wav[2]!=70 || wav[3]!=70 || wav[8]!=87 || wav[9]!=65 || wav[10]!=86 || wav[11]!=69) {
-      err.error = "File WAV PCM non valido"; return err;
+      err.error = BustaStore.tr("File WAV PCM non valido","Invalid PCM WAV file"); return err;
     }
     int pos = 12, fmt = 0, ch = 0, sr = 0, bps = 0, dOff = -1, dLen = 0;
     while (pos + 8 <= wav.length) {
@@ -235,7 +235,7 @@ public class AudioFskModem {
       pos += 8 + sz + (sz & 1);
     }
     if (fmt != 1 || ch < 1 || sr < 8000 || (bps != 8 && bps != 16) || dOff < 0 || dLen <= 0) {
-      err.error = "WAV non supportato (serve PCM 8/16-bit)"; return err;
+      err.error = BustaStore.tr("WAV non supportato (serve PCM 8/16-bit)","Unsupported WAV (needs 8/16-bit PCM)"); return err;
     }
     int bpsBytes = bps / 8, fb = ch * bpsBytes, frames = dLen / fb;
     short[] src = new short[frames];
@@ -260,7 +260,7 @@ public class AudioFskModem {
     if (r63.pkt != null) return r63;
     WavDecodeResult r31 = tryDemod(pcm, true);
     if (r31.pkt != null) return r31;
-    err.error = !r31.error.isEmpty() ? r31.error : (!r63.error.isEmpty() ? r63.error : "Nessuna busta FSK trovata nel WAV");
+    err.error = !r31.error.isEmpty() ? r31.error : (!r63.error.isEmpty() ? r63.error : BustaStore.tr("Nessuna busta FSK trovata nel WAV","No FSK envelope found in WAV"));
     return err;
   }
   public void startListening(final Listener cb) {
@@ -273,21 +273,21 @@ public class AudioFskModem {
         Demod demod = new Demod(slow);
         int minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         ar = new AudioRecord(MediaRecorder.AudioSource.MIC, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 8192));
-        if (ar.getState() != AudioRecord.STATE_INITIALIZED) { cb.onStatus("Microfono non disponibile"); listening = false; return; }
+        if (ar.getState() != AudioRecord.STATE_INITIALIZED) { cb.onStatus(BustaStore.tr("Microfono non disponibile","Microphone unavailable")); listening = false; return; }
         ar.startRecording();
-        cb.onStatus("In ascolto FSK " + (slow ? "31b" : "63b") + " (RS-FEC + v0.2)...");
+        cb.onStatus(BustaStore.tr("In ascolto FSK ","Listening FSK ") + (slow ? "31b" : "63b") + " (RS-FEC + v0.2)...");
         short[] chunk = new short[demod.step];
         while (listening) {
           int n = ar.read(chunk, 0, demod.step);
           if (n == demod.step) demod.processStep(chunk, 0, cb);
         }
       } catch (Exception e) {
-        cb.onStatus("Errore RX: " + e.getMessage());
+        cb.onStatus(BustaStore.tr("Errore RX: ","RX error: ") + e.getMessage());
       } finally {
         if (ar != null) { try { ar.stop(); ar.release(); } catch (Exception ignored) {} }
         listening = false;
         cb.onSignal(0, false, 0);
-        cb.onStatus("Ascolto fermo");
+        cb.onStatus(BustaStore.tr("Ascolto fermo","Listening stopped"));
       }
     }).start();
   }
