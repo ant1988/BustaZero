@@ -43,13 +43,13 @@ public class SecGuard {
     return out;
   }
   public static byte[] teeDecrypt(String alias, byte[] blob) throws Exception {
-    if (blob == null || blob.length < 15) throw new IllegalArgumentException("Blob TEE invalido");
+    if (blob == null || blob.length < 15) throw new IllegalArgumentException(BustaStore.tr("Blob TEE invalido","Invalid TEE blob"));
     int ivLen = blob[0] & 0xFF;
-    if (ivLen < 12 || 1 + ivLen + 16 > blob.length) throw new IllegalArgumentException("IV TEE invalido");
+    if (ivLen < 12 || 1 + ivLen + 16 > blob.length) throw new IllegalArgumentException(BustaStore.tr("IV TEE invalido","Invalid TEE IV"));
     KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
     ks.load(null);
     SecretKey k = (SecretKey) ks.getKey(alias, null);
-    if (k == null) throw new IllegalStateException("Chiave TEE assente");
+    if (k == null) throw new IllegalStateException(BustaStore.tr("Chiave TEE assente","Missing TEE key"));
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(Cipher.DECRYPT_MODE, k, new GCMParameterSpec(128, blob, 1, ivLen));
     return c.doFinal(blob, 1 + ivLen, blob.length - 1 - ivLen);
@@ -66,7 +66,7 @@ public class SecGuard {
   }
   public static List<String> auditThreats(Context ctx) {
     List<String> out = new ArrayList<>();
-    if (isDebuggerAttached()) out.add("Debugger collegato al processo");
+    if (isDebuggerAttached()) out.add(BustaStore.tr("Debugger collegato al processo","Debugger attached to process"));
     try {
       AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
       if (am != null) {
@@ -74,8 +74,8 @@ public class SecGuard {
         if (list != null) {
           for (AccessibilityServiceInfo info : list) {
             String id = info.getId();
-            if (id == null || id.isEmpty()) id = "Servizio sconosciuto";
-            out.add("Accessibilita attiva: " + id);
+            if (id == null || id.isEmpty()) id = BustaStore.tr("Servizio sconosciuto","Unknown service");
+            out.add(BustaStore.tr("Accessibilita attiva: ","Accessibility active: ") + id);
           }
         }
       }

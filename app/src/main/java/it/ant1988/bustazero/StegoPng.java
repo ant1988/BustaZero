@@ -45,24 +45,24 @@ public class StegoPng {
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     byte[] buf = new byte[8192]; int n;
     while ((n = is.read(buf)) > 0) {
-      if (baos.size() + n > 16 * 1024 * 1024) throw new IllegalArgumentException("Immagine troppo grande (max 16MB)");
+      if (baos.size() + n > 16 * 1024 * 1024) throw new IllegalArgumentException(BustaStore.tr("Immagine troppo grande (max 16MB)","Image too large (max 16MB)"));
       baos.write(buf, 0, n);
     }
     byte[] raw = baos.toByteArray();
     BitmapFactory.Options o = new BitmapFactory.Options();
     o.inJustDecodeBounds = true;
     BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
-    if (o.outWidth < 32 || o.outHeight < 32) throw new IllegalArgumentException("Immagine non valida o troppo piccola");
+    if (o.outWidth < 32 || o.outHeight < 32) throw new IllegalArgumentException(BustaStore.tr("Immagine non valida o troppo piccola","Invalid or too small image"));
     int sample = 1;
     while ((o.outWidth / sample) > 1280 || (o.outHeight / sample) > 1280) sample *= 2;
     BitmapFactory.Options o2 = new BitmapFactory.Options();
     o2.inSampleSize = sample; o2.inPreferredConfig = Bitmap.Config.ARGB_8888; o2.inMutable = true;
     Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, o2);
-    if (bmp == null) throw new IllegalArgumentException("Impossibile decodificare immagine");
+    if (bmp == null) throw new IllegalArgumentException(BustaStore.tr("Impossibile decodificare immagine","Unable to decode image"));
     return bmp;
   }
   public static Bitmap embed(Bitmap src, byte[] pkt) throws Exception {
-    if (pkt == null || pkt.length < 34 || pkt.length > BustaCrypto.MAX_BYTES) throw new IllegalArgumentException("Busta non valida");
+    if (pkt == null || pkt.length < 34 || pkt.length > BustaCrypto.MAX_BYTES) throw new IllegalArgumentException(BustaStore.tr("Busta non valida","Invalid envelope"));
     Bitmap out = src.copy(Bitmap.Config.ARGB_8888, true);
     int w = out.getWidth(), h = out.getHeight();
     byte[] salt = BustaCrypto.randomBytes(4);
@@ -77,7 +77,7 @@ public class StegoPng {
     System.arraycopy(salt, 0, total, 0, 4);
     for (int i = 0; i < body.length; i++) total[4 + i] = (byte) (body[i] ^ ks[i]);
     int totalBits = total.length * 8;
-    if (w * h * 3 < totalBits) throw new IllegalArgumentException("Immagine troppo piccola per contenere la busta");
+    if (w * h * 3 < totalBits) throw new IllegalArgumentException(BustaStore.tr("Immagine troppo piccola per contenere la busta","Image too small to hold envelope"));
     int needPx = (totalBits + 2) / 3;
     int rows = (needPx + w - 1) / w;
     int[] px = new int[w * rows];
@@ -109,9 +109,9 @@ public class StegoPng {
     BitmapFactory.Options o = new BitmapFactory.Options();
     o.inScaled = false; o.inPreferredConfig = Bitmap.Config.ARGB_8888;
     Bitmap bmp = BitmapFactory.decodeStream(is, null, o);
-    if (bmp == null) throw new IllegalArgumentException("File immagine non valido");
+    if (bmp == null) throw new IllegalArgumentException(BustaStore.tr("File immagine non valido","Invalid image file"));
     int w = bmp.getWidth(), h = bmp.getHeight();
-    if (w * h * 3 < 64) throw new IllegalArgumentException("Immagine troppo piccola");
+    if (w * h * 3 < 64) throw new IllegalArgumentException(BustaStore.tr("Immagine troppo piccola","Image too small"));
     int maxPx = Math.min(w * h, (264 * 8 + 2) / 3);
     int rows = (maxPx + w - 1) / w;
     int[] px = new int[w * rows];
@@ -122,18 +122,18 @@ public class StegoPng {
     byte[] ksHead = stream(salt, 4);
     byte[] hdr = new byte[4];
     for (int i = 0; i < 4; i++) hdr[i] = (byte) (headEnc[4 + i] ^ ksHead[i]);
-    if (hdr[0] != 0x53 || hdr[1] != 0x54) throw new IllegalArgumentException("Nessuna busta nascosta trovata in questo PNG");
+    if (hdr[0] != 0x53 || hdr[1] != 0x54) throw new IllegalArgumentException(BustaStore.tr("Nessuna busta nascosta trovata in questo PNG","No hidden envelope found in this PNG"));
     int pktLen = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
-    if (pktLen < 34 || pktLen > BustaCrypto.MAX_BYTES) throw new IllegalArgumentException("Lunghezza stego corrotta");
+    if (pktLen < 34 || pktLen > BustaCrypto.MAX_BYTES) throw new IllegalArgumentException(BustaStore.tr("Lunghezza stego corrotta","Corrupted stego length"));
     int bodyLen = 4 + pktLen + 2;
-    if (w * h * 3 < (4 + bodyLen) * 8) throw new IllegalArgumentException("Immagine troncata");
+    if (w * h * 3 < (4 + bodyLen) * 8) throw new IllegalArgumentException(BustaStore.tr("Immagine troncata","Truncated image"));
     byte[] encBody = readBytesFromPixels(px, 4, bodyLen);
     byte[] ks = stream(salt, bodyLen);
     byte[] body = new byte[bodyLen];
     for (int i = 0; i < bodyLen; i++) body[i] = (byte) (encBody[i] ^ ks[i]);
     int gotCrc = ((body[4 + pktLen] & 0xFF) << 8) | (body[5 + pktLen] & 0xFF);
     int expCrc = BustaCrypto.crc16(body, 0, 4 + pktLen);
-    if (gotCrc != expCrc) throw new IllegalArgumentException("CRC stego non valido (immagine ricompressa?)");
+    if (gotCrc != expCrc) throw new IllegalArgumentException(BustaStore.tr("CRC stego non valido (immagine ricompressa?)","Invalid stego CRC (recompressed image?)"));
     return Arrays.copyOfRange(body, 4, 4 + pktLen);
   }
 }

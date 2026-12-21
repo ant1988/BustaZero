@@ -62,6 +62,10 @@ public class BustaStore {
   public static boolean isWiped(Context c) { return sp(c).getBoolean("wiped", false); }
   public static boolean isLegalAccepted(Context c) { return sp(c).getBoolean("legalAck", false); }
   public static void setLegalAccepted(Context c, boolean ok) { sp(c).edit().putBoolean("legalAck", ok).commit(); }
+  public static volatile boolean en = false;
+  public static String tr(String it, String e) { return en ? e : it; }
+  public static String getLang(Context c) { String d = java.util.Locale.getDefault().getLanguage().toLowerCase(java.util.Locale.ROOT).startsWith("it") ? "it" : "en"; String r = sp(c).getString("lang", d); en = "en".equals(r); return r; }
+  public static void setLang(Context c, String l) { String v = "en".equals(l) ? "en" : "it"; en = "en".equals(v); sp(c).edit().putString("lang", v).commit(); }
   public static boolean isDefaultClearMode(Context c) { return sp(c).getBoolean("defClear", true); }
   public static void setDefaultClearMode(Context c, boolean on) { sp(c).edit().putBoolean("defClear", on).commit(); }
   public static boolean isLockOnPause(Context c) { return sp(c).getBoolean("lockPause", true); }
@@ -114,9 +118,9 @@ public class BustaStore {
     String wHex = sp(c).getString(decoy ? "wdvk" : "wvk", null);
     String sHex = sp(c).getString(decoy ? "dwsalt" : "wsalt", null);
     int iter = sp(c).getInt(decoy ? "dwiter" : "witer", PIN_ITER);
-    if (wHex == null || sHex == null) throw new IllegalStateException("Chiave vault non trovata");
+    if (wHex == null || sHex == null) throw new IllegalStateException(BustaStore.tr("Chiave vault non trovata","Vault key not found"));
     byte[] packed = BustaCrypto.fromHex(wHex);
-    if (packed.length < 30) throw new IllegalArgumentException("Chiave vault corrotta");
+    if (packed.length < 30) throw new IllegalArgumentException(BustaStore.tr("Chiave vault corrotta","Corrupted vault key"));
     byte mode = packed[0];
     byte[] payload = Arrays.copyOfRange(packed, 1, packed.length);
     byte[] pinBlob = (mode == 0x02) ? SecGuard.teeDecrypt(decoy ? SecGuard.ALIAS_DECOY : SecGuard.ALIAS_MAIN, payload) : payload;
@@ -127,12 +131,12 @@ public class BustaStore {
   public static Vault buildDefaultDecoyVault() {
     Vault dv = new Vault();
     String kp = BustaCrypto.genPassphrase();
-    dv.upsertKey("Spesa & Note", kp, true);
+    dv.upsertKey(BustaStore.tr("Spesa & Note","Groceries & Notes"), kp, true);
     dv.blindRelay = false;
     String[] notes = {
-      "Pane, olio EVO, caffe, carta forno, detersivo piatti",
-      "Ricordarsi revisione auto e controllo pressione gomme",
-      "Passare in farmacia prima delle 19:00"
+      BustaStore.tr("Pane, olio EVO, caffe, carta forno, detersivo piatti","Bread, olive oil, coffee, baking paper, dish soap"),
+      BustaStore.tr("Ricordarsi revisione auto e controllo pressione gomme","Remember car inspection and tire pressure check"),
+      BustaStore.tr("Passare in farmacia prima delle 19:00","Stop by pharmacy before 19:00")
     };
     String[] times = {"09:14:22", "12:40:05", "17:05:48"};
     long base = System.currentTimeMillis() - 7200_000L;
@@ -141,7 +145,7 @@ public class BustaStore {
         byte[] pkt = BustaCrypto.pack(notes[i], kp, 24);
         Entry e = new Entry();
         e.id = BustaCrypto.packetId(pkt); e.text = notes[i]; e.hex = BustaCrypto.toHex(pkt);
-        e.channel = "AUTO"; e.room = "Spesa & Note"; e.status = (pkt[0] == (byte) 0xB1) ? "CODA·Z" : "CODA";
+        e.channel = "AUTO"; e.room = BustaStore.tr("Spesa & Note","Groceries & Notes"); e.status = (pkt[0] == (byte) 0xB1) ? "CODA·Z" : "CODA";
         e.time = times[i]; e.incoming = false; e.bytes = pkt.length; e.createdMs = base + i * 1800_000L; e.ttlHours = 24;
         dv.entries.add(e);
       } catch (Exception ignored) {}
@@ -157,8 +161,8 @@ public class BustaStore {
     byte[] vKey = BustaCrypto.randomBytes(32);
     String uh = BustaCrypto.hashPin(uPin, salt, PIN_ITER);
     String ph = BustaCrypto.hashPin(pPin, salt, PIN_ITER);
-    boolean legAck = isLegalAccepted(c);
-    SharedPreferences.Editor ed = sp(c).edit().clear().putBoolean("legalAck", legAck)
+    boolean legAck = isLegalAccepted(c); String curLang = getLang(c);
+    SharedPreferences.Editor ed = sp(c).edit().clear().putBoolean("legalAck", legAck).putString("lang", curLang)
       .putBoolean("setup", true).putBoolean("wiped", false)
       .putBoolean("lockPause", true).putInt("lockSec", 60)
       .putString("salt", BustaCrypto.toHex(salt))
@@ -221,9 +225,9 @@ public class BustaStore {
     boolean hasU = uPin != null && !uPin.isEmpty();
     boolean hasP = pPin != null && !pPin.isEmpty();
     boolean hasD = dPin != null && !dPin.isEmpty();
-    if (hasU && ((!hasP && checkPanicPin(c, uPin)) || (!hasD && checkDuressPin(c, uPin)))) throw new IllegalArgumentException("PIN Sblocco uguale a Panico o Civetta");
-    if (hasP && ((!hasU && checkUnlockPin(c, pPin)) || (!hasD && checkDuressPin(c, pPin)))) throw new IllegalArgumentException("PIN Panico uguale a Sblocco o Civetta");
-    if (hasD && ((!hasU && checkUnlockPin(c, dPin)) || (!hasP && checkPanicPin(c, dPin)))) throw new IllegalArgumentException("PIN Civetta uguale a Sblocco o Panico");
+    if (hasU && ((!hasP && checkPanicPin(c, uPin)) || (!hasD && checkDuressPin(c, uPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Sblocco uguale a Panico o Civetta","Unlock PIN matches Panic or Decoy"));
+    if (hasP && ((!hasU && checkUnlockPin(c, pPin)) || (!hasD && checkDuressPin(c, pPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Panico uguale a Sblocco o Civetta","Panic PIN matches Unlock or Decoy"));
+    if (hasD && ((!hasU && checkUnlockPin(c, dPin)) || (!hasP && checkPanicPin(c, dPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Civetta uguale a Sblocco o Panico","Decoy PIN matches Unlock or Panic"));
     SharedPreferences.Editor ed = sp(c).edit().putString("salt", BustaCrypto.toHex(salt));
     if (hasU) ed.putString("uh", BustaCrypto.hashPin(uPin, salt, PIN_ITER)).putInt("ui", PIN_ITER);
     if (hasP) ed.putString("ph", BustaCrypto.hashPin(pPin, salt, PIN_ITER)).putInt("pi", PIN_ITER);

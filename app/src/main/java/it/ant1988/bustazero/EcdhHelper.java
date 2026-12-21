@@ -37,9 +37,9 @@ public class EcdhHelper {
     return out;
   }
   public static Packet parse(byte[] pkt) throws Exception {
-    if (!isEcdhPacket(pkt)) throw new IllegalArgumentException("Pacchetto ECDH non valido");
+    if (!isEcdhPacket(pkt)) throw new IllegalArgumentException(BustaStore.tr("Pacchetto ECDH non valido","Invalid ECDH packet"));
     int nLen = pkt[6] & 0xFF;
-    if (nLen > 24 || 7 + nLen + 32 > pkt.length) throw new IllegalArgumentException("Header ECDH corrotto");
+    if (nLen > 24 || 7 + nLen + 32 > pkt.length) throw new IllegalArgumentException(BustaStore.tr("Header ECDH corrotto","Corrupted ECDH header"));
     Packet p = new Packet();
     p.id = BustaCrypto.packetId(pkt);
     p.label = new String(pkt, 7, nLen, StandardCharsets.UTF_8).trim();
