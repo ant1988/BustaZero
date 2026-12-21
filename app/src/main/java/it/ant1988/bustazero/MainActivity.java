@@ -76,15 +76,16 @@ public class MainActivity extends Activity {
     }
     public void onTxDone() { runOnUiThread(() -> { if (audioStatus != null) audioStatus.setText(tr("TX FSK completata","FSK TX complete")); resetIdleTimer(); }); }
   };
+  private final java.util.concurrent.ExecutorService rxExec = java.util.concurrent.Executors.newSingleThreadExecutor();
   private final MuloTransport.Listener muloCb = new MuloTransport.Listener() {
     public void onMuloStatus(String s) { muloInfo = s; runOnUiThread(() -> { if (muloStatus != null) muloStatus.setText(muloInfo + (apkUrl.isEmpty() ? "" : "\nAPK: " + apkUrl)); }); }
     public void onPeerUpdate(int count, String info) { muloInfo = BustaStore.tr("Mulo attivo (","Mulo active (") + count + " peer) · " + info; runOnUiThread(() -> { if (muloStatus != null) muloStatus.setText(muloInfo + (apkUrl.isEmpty() ? "" : "\nAPK: " + apkUrl)); }); }
-    public void onPacketReceived(byte[] pkt, String fromIp) { runOnUiThread(() -> ingestPacket(pkt, "MULO:" + fromIp)); }
+    public void onPacketReceived(byte[] pkt, String fromIp) { ingestPacketAsync(pkt, "MULO:" + fromIp); }
     public List<byte[]> getLocalPackets() { return collectLocalPackets(); }
   };
   private final BtTransport.Listener btCb = new BtTransport.Listener() {
     public void onBtStatus(String s) { btInfo = s; runOnUiThread(() -> { if (btStatus != null) btStatus.setText(btInfo); }); }
-    public void onBtPacket(byte[] pkt, String peer) { runOnUiThread(() -> ingestPacket(pkt, "BT:" + peer)); }
+    public void onBtPacket(byte[] pkt, String peer) { ingestPacketAsync(pkt, "BT:" + peer); }
     public List<byte[]> getLocalPackets() { return collectLocalPackets(); }
   };
   private void hardenField(EditText et) {
@@ -144,7 +145,7 @@ public class MainActivity extends Activity {
     BustaStore.saveVault(this, vault, activeVaultKey, decoyMode);
   }
   private boolean saveActiveVaultSafe() {
-    try { saveActiveVaultSafe(); return true; }
+    try { saveActiveVault(); return true; }
     catch (Exception ex) { runOnUiThread(() -> Toast.makeText(this, tr("Errore salvataggio vault: ","Vault save error: ") + ex.getMessage(), Toast.LENGTH_LONG).show()); return false; }
   }
   private boolean isVaultUnlocked() {
@@ -301,7 +302,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.2 · Primo Avvio","BustaZero v0.8.2 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.3 · Primo Avvio","BustaZero v0.8.3 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText(tr("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro.","PIN-hardened vault (PBKDF2 100k) + Android Keystore TEE. No plaintext keys stored.")); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, tr("Chiave stanza Principale (AES-256)","Main room key (AES-256)"), BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn(tr("Genera Nuova Chiave","Generate New Key"), 0xFF1E293B, 0xFF38BDF8);
@@ -428,7 +429,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.2","Options & Security · BustaZero v0.8.2"));
+      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.3","Options & Security · BustaZero v0.8.3"));
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + BustaStore.tr(" · Opaco:"," · Opaque:") + (obfOn ? "ON" : "OFF") + BustaStore.tr(" · Icona:"," · Icon:") + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
@@ -761,9 +762,20 @@ public class MainActivity extends Activity {
     if (sr.ok) { msgInput.setText(""); renderHeader(); renderMessages(); }
     else if (sr.error != null && !sr.error.isEmpty()) Toast.makeText(this, sr.error, Toast.LENGTH_LONG).show();
   }
+  private void ingestPacketAsync(final byte[] wire, final String ch) {
+    final byte[] openKey = activeVaultKey;
+    if (openKey == null || !isVaultUnlocked()) return;
+    rxExec.execute(() -> {
+      if (activeVaultKey != openKey) return;
+      MessageService.ReceiveResult r = msgService().receive(wire, ch);
+      runOnUiThread(() -> { if (activeVaultKey == openKey && isVaultUnlocked()) applyReceiveResult(wire, ch, r); });
+    });
+  }
   private void ingestPacket(byte[] wire, String ch) {
     if (!isVaultUnlocked()) return;
-    MessageService.ReceiveResult r = msgService().receive(wire, ch);
+    applyReceiveResult(wire, ch, msgService().receive(wire, ch));
+  }
+  private void applyReceiveResult(byte[] wire, String ch, MessageService.ReceiveResult r) {
     boolean autoCh = ch != null && (ch.startsWith("MULO") || ch.startsWith("BT"));
     if (r.status == MessageService.Status.ECDH) {
       if (ecdhMyPkt != null && r.id.equals(BustaCrypto.packetId(ecdhMyPkt))) return;

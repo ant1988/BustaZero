@@ -168,6 +168,30 @@ public class BustaZeroTests {
       eq(1, ura2.vault.entries.size(), "new message stored");
     } finally { delTree(da); }
   }
+  static void testStageRecoveryMainAndDecoy() throws Exception {
+    File d = Files.createTempDirectory("bz-stg-").toFile();
+    try {
+      MemContext ctx = new MemContext(d);
+      File mainF = new File(d, "buste_vault.bin");
+      check(mainF.mkdir(), "block main");
+      boolean threw = false;
+      try { BustaStore.setup(ctx, "1234", "9999", "", "room-key-stg"); } catch (IOException ex) { threw = true; }
+      check(threw, "setup move fails when blocked");
+      check(new File(d, "buste_vault.bin.stage").isFile(), "main stage preserved");
+      check(mainF.delete(), "unblock main");
+      BustaStore.UnlockResult ur = BustaStore.openWithPin(ctx, "1234", false);
+      check(ur.vault != null && !new File(d, "buste_vault.bin.stage").exists(), "main stage recovered and consumed");
+      File decF = new File(d, "buste_decoy.bin");
+      check(decF.mkdir(), "block decoy");
+      threw = false;
+      try { BustaStore.updatePins(ctx, "", "", "4321", ur.key); } catch (IOException ex) { threw = true; }
+      check(threw, "decoy move fails when blocked");
+      check(new File(d, "buste_decoy.bin.stage").isFile(), "decoy stage preserved");
+      check(decF.delete(), "unblock decoy");
+      BustaStore.UnlockResult ud = BustaStore.openWithPin(ctx, "4321", true);
+      check(ud.vault != null && !new File(d, "buste_decoy.bin.stage").exists(), "decoy stage recovered and consumed");
+    } finally { delTree(d); }
+  }
   public static void main(String[] args) throws Exception {
     Object[][] tests = {
       {"clear_duplicate_and_store", (Runnable) () -> testClearDuplicateAndStore()},
@@ -177,7 +201,8 @@ public class BustaZeroTests {
       {"ecdh_packet_detected", (Runnable) () -> { try { testEcdhPacketDetected(); } catch (Exception e) { throw new RuntimeException(e); } }},
       {"vault_write_and_read_failures", (Runnable) () -> { try { testVaultWriteAndReadFailures(); } catch (Exception e) { throw new RuntimeException(e); } }},
       {"atomic_pin_update", (Runnable) () -> { try { testAtomicPinUpdate(); } catch (Exception e) { throw new RuntimeException(e); } }},
-      {"two_peer_expiry_anti_zombie", (Runnable) () -> { try { testTwoPeerExpiryAntiZombie(); } catch (Exception e) { throw new RuntimeException(e); } }}
+      {"two_peer_expiry_anti_zombie", (Runnable) () -> { try { testTwoPeerExpiryAntiZombie(); } catch (Exception e) { throw new RuntimeException(e); } }},
+      {"stage_recovery_main_and_decoy", (Runnable) () -> { try { testStageRecoveryMainAndDecoy(); } catch (Exception e) { throw new RuntimeException(e); } }}
     };
     int passed = 0;
     for (Object[] t : tests) { ((Runnable) t[1]).run(); passed++; System.out.println("[PASS] " + t[0]); }

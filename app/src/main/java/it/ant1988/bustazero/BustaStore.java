@@ -426,7 +426,7 @@ public class BustaStore {
     try { Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
     catch (AtomicMoveNotSupportedException am) { Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING); }
     catch (IOException ex) {
-      if (!src.renameTo(dst)) { if (src.isFile()) src.delete(); throw new IOException(tr("Sostituzione file vault fallita","Vault file replacement failed"), ex); }
+      if (!src.renameTo(dst)) { if (!src.getName().endsWith(".stage") && src.isFile()) src.delete(); throw new IOException(tr("Sostituzione file vault fallita","Vault file replacement failed"), ex); }
     }
   }
   private static void saveVaultToFile(Vault v, byte[] vKey, File target) throws IOException {
