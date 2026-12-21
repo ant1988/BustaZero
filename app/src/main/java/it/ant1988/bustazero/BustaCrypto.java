@@ -22,6 +22,7 @@ public class BustaCrypto {
   private static final SecureRandom SR = new SecureRandom();
   private static final Map<String, SecretKeySpec> KEY_CACHE = new HashMap<>();
   public static byte[] randomBytes(int n) { byte[] b = new byte[n]; SR.nextBytes(b); return b; }
+  public static void wipe(byte[] b) { if (b != null) Arrays.fill(b, (byte) 0); }
   public static String genPassphrase() {
     String alp = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     StringBuilder sb = new StringBuilder();
@@ -33,7 +34,12 @@ public class BustaCrypto {
     try { return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded(); }
     finally { spec.clearPassword(); }
   }
-  public static String hashPin(String pin, byte[] salt) throws Exception { return toHex(pbkdf2(pin, salt, 25000)); }
+  public static byte[] deriveKey(String secret, byte[] salt, int iter) throws Exception { return pbkdf2(secret, salt, iter); }
+  public static String hashPin(String pin, byte[] salt, int iter) throws Exception {
+    byte[] h = pbkdf2(pin, salt, iter);
+    try { return toHex(h); } finally { wipe(h); }
+  }
+  public static String hashPin(String pin, byte[] salt) throws Exception { return hashPin(pin, salt, 25000); }
   public static boolean eqHex(String a, String b) {
     if (a == null || b == null || a.length() != b.length()) return false;
     return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
@@ -42,7 +48,8 @@ public class BustaCrypto {
     SecretKeySpec k = KEY_CACHE.get(pass);
     if (k != null) return k;
     if (KEY_CACHE.size() >= 32) KEY_CACHE.clear();
-    k = new SecretKeySpec(pbkdf2(pass, KDF_SALT, 25000), "AES");
+    byte[] dk = pbkdf2(pass, KDF_SALT, 25000);
+    try { k = new SecretKeySpec(dk, "AES"); } finally { wipe(dk); }
     KEY_CACHE.put(pass, k);
     return k;
   }
