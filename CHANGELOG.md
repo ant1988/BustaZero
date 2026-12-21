@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.8.3 (2026-12-21)
+- Fixed infinite recursion in `saveActiveVaultSafe()` when saving vault settings (#9).
+- Preserved committed `.stage` vault files on atomic replacement failure so recovery succeeds on next open, with JVM regression test (#10).
+- Moved Mulo Wi-Fi and Bluetooth packet reception + vault persistence onto a dedicated serial background worker (#11).
+
+## v0.8.2 (2026-12-21)
+- Empty-chat placeholder now switches dynamically between OM clear-text and AES-256-GCM (IT/EN) on mode toggle, with Toast confirmation.
+
+## v0.8.1 (2026-12-21)
+- Extracted `MessageService` out of `MainActivity` for UI-independent packet handling (#4).
+- Added zero-dependency pure-JVM regression test suite (`./test.sh`) and GitHub Actions CI (#8).
+
+## v0.8 (2026-12-21)
+- Hardened vault I/O with full reads, fsync + atomic replacement, and rollback on write failure (#1).
+- Made PIN updates and vault setup atomic with single checked commit (#2).
+- Added persisted expired-ID tombstones to prevent expired messages from resurrecting on sync (#3).
+- Made UI rendering and exports thread-safe via vault snapshots (#5) and hardened Mulo/BT/APK socket teardown (#6).
+- Removed unused Gradle files to keep the zero-dependency CLI build (`./build.sh`) and updated F-Droid metadata (#7).
+
 ## Novita BustaZero v0.6
 
 ### 1. Modalita OM (In Chiaro) & Switch Rapido
