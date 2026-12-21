@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
   private final Handler lockHandler = new Handler(Looper.getMainLooper());
   private BustaStore.Vault vault = new BustaStore.Vault();
   private byte[] activeVaultKey = null;
-  private boolean decoyMode = false, suppressNextPauseLock = false;
+  private boolean decoyMode = false, suppressNextPauseLock = false, clearMode = true;
   private String activeCh = "AUTO", muloInfo = "Mulo fermo · 0 peer", btInfo = "BT fermo · usa dispositivi associati", apkUrl = "", lastRsBadge = "RS --";
   private byte[] pendingWavPkt = null, pendingStegoPkt = null;
   private Bitmap pendingQrBmp = null, pendingStegoBmp = null;
@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
   private EditText msgInput;
   private TextView byteCounter, audioStatus, muloStatus, btStatus, calcDisp;
   private VuMeterView vuMeter;
-  private Button listenBtn;
+  private Button listenBtn, modeBtn;
   private String calcExpr = "0", calcOp = "", calcPin = "";
   private double calcAcc = 0;
   private boolean calcReset = false;
@@ -103,13 +103,33 @@ public class MainActivity extends Activity {
     pm.setComponentEnabledSetting(onC, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
     pm.setComponentEnabledSetting(offC, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
   }
-  private int maxPlainLimit() { return vault.obfuscatePackets ? BustaCrypto.MAX_PLAIN_OBF : BustaCrypto.MAX_PLAIN; }
+  private int maxPlainLimit() { return clearMode ? BustaCrypto.MAX_PLAIN_OM : (vault.obfuscatePackets ? BustaCrypto.MAX_PLAIN_OBF : BustaCrypto.MAX_PLAIN); }
+  private void updateModeUi() {
+    if (modeBtn != null) {
+      modeBtn.setText(clearMode ? "OM" : "AES");
+      modeBtn.setBackground(box(clearMode ? 0xFF7C2D12 : 0xFF132620, clearMode ? 0xFFF97316 : 0xFF10B981, 8));
+      modeBtn.setTextColor(clearMode ? 0xFFFDBA74 : 0xFF10B981);
+    }
+    if (msgInput != null) msgInput.setHint(clearMode ? "IN CHIARO OM (non cifrato, max 240B)..." : "Messaggio AES-256 (auto-ZIP + opaco)...");
+  }
+  private void showLegalWarning(final boolean blocking) {
+    String txt = "BustaZero e software open-source (GPLv3) senza server ne account, pensato per resilienza offline, privacy e sperimentazione tecnica.\n\n" + "- Di default l app parte in modalita OM (In Chiaro) per rispettare le norme radioamatoriali.\n" + "- Puoi attivare la cifratura AES-256 dal tasto OM/AES o impostarla come predefinita in OPZ, sotto tua esclusiva responsabilita.\n" + "- Sulle bande radioamatoriali (OM) e PMR446 la cifratura e vietata: usa AES solo su canali consentiti (audio/WAV locale, Wi-Fi, Bluetooth, QR/PNG o bande ISM libere).\n" + "- L utente e l unico responsabile del rispetto delle leggi vigenti; gli sviluppatori declinano ogni responsabilita.";
+    AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("WARNING · Avviso Legale").setMessage(txt).setCancelable(!blocking)
+      .setPositiveButton(blocking ? "Sono consapevole e accetto" : "Chiudi", (d, w) -> { if (blocking) BustaStore.setLegalAccepted(this, true); });
+    if (blocking) b.setNegativeButton("Esci", (d, w) -> { if (isVaultUnlocked()) lockToCalc(); finishAffinity(); });
+    b.show();
+  }
   private void updateByteCounter() {
     if (msgInput == null || byteCounter == null) return;
     String txt = msgInput.getText().toString();
     int raw = txt.getBytes(StandardCharsets.UTF_8).length;
-    int eff = BustaCrypto.packedPayloadLen(txt);
     int lim = maxPlainLimit();
+    if (clearMode) {
+      byteCounter.setText(raw + "/" + lim + "·OM");
+      byteCounter.setTextColor(raw > lim ? 0xFFEF4444 : 0xFFF59E0B);
+      return;
+    }
+    int eff = BustaCrypto.packedPayloadLen(txt);
     boolean z = eff < raw;
     byteCounter.setText(eff + "/" + lim + (z ? "Z" : ""));
     byteCounter.setTextColor(eff > lim ? 0xFFEF4444 : (z ? 0xFF10B981 : 0xFF94A3B8));
@@ -133,7 +153,7 @@ public class MainActivity extends Activity {
     ecdhPair = null; ecdhMyPkt = null; ecdhAnnounce = false; seenEcdhIds.clear();
     BustaCrypto.clearCache();
     synchronized (vaultLock) { BustaCrypto.wipe(activeVaultKey); activeVaultKey = null; vault = new BustaStore.Vault(); }
-    decoyMode = false;
+    decoyMode = false; clearMode = BustaStore.isDefaultClearMode(this); updateModeUi();
     if (msgInput != null) msgInput.setText("");
     calcExpr = "0"; calcOp = ""; calcPin = ""; calcReset = false;
     if (calcDisp != null) calcDisp.setText("0");
@@ -153,7 +173,8 @@ public class MainActivity extends Activity {
       calcExpr = "0"; calcOp = ""; calcPin = ""; calcReset = false;
       if (calcDisp != null) calcDisp.setText("0");
       calcOverlay.setVisibility(View.GONE);
-      selectChannel("AUTO"); renderMessages(); buildOpz(); updateByteCounter(); resetIdleTimer();
+      clearMode = BustaStore.isDefaultClearMode(this); selectChannel("AUTO"); renderMessages(); buildOpz(); updateModeUi(); updateByteCounter(); resetIdleTimer();
+      if (!asDecoy && !BustaStore.isLegalAccepted(this)) showLegalWarning(true);
     } catch (Exception ex) {
       Toast.makeText(this, "Errore sblocco vault: " + ex.getMessage(), Toast.LENGTH_LONG).show();
     }
@@ -229,7 +250,8 @@ public class MainActivity extends Activity {
       public void afterTextChanged(Editable s) { updateByteCounter(); }
     });
     Button sendBtn = mkBtn("Invia", 0xFF10B981, 0xFF052E16); sendBtn.setOnClickListener(v -> sendCurrent());
-    composer.addView(msgInput); composer.addView(byteCounter); composer.addView(sendBtn); right.addView(composer);
+    modeBtn = mkMiniBtn("AES", 0xFF132620, 0xFF10B981); LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2); mlp.setMargins(0, 0, dp(6), 0); modeBtn.setLayoutParams(mlp); modeBtn.setOnClickListener(v -> { clearMode = !clearMode; updateModeUi(); updateByteCounter(); renderHeader(); });
+    composer.addView(modeBtn); composer.addView(msgInput); composer.addView(byteCounter); composer.addView(sendBtn); right.addView(composer);
     main.addView(rail); main.addView(right);
     calcOverlay = buildCalc();
     setupOverlay = buildSetup();
@@ -237,7 +259,8 @@ public class MainActivity extends Activity {
     setupOverlay.setVisibility((!setupDone && !wiped) ? View.VISIBLE : View.GONE);
     root.addView(main); root.addView(calcOverlay); root.addView(setupOverlay);
     setContentView(root);
-    buildOpz(); selectChannel("AUTO"); renderMessages(); updateByteCounter(); resetIdleTimer();
+    clearMode = BustaStore.isDefaultClearMode(this); buildOpz(); selectChannel("AUTO"); renderMessages(); updateModeUi(); updateByteCounter(); resetIdleTimer();
+    if (!setupDone && !wiped && !BustaStore.isLegalAccepted(this)) showLegalWarning(true);
   }
   protected void onPause() {
     super.onPause();
@@ -269,7 +292,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText("BustaZero v0.5 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText("BustaZero v0.6 · Primo Avvio"); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro."); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, "Chiave stanza Principale (AES-256)", BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn("Genera Nuova Chiave", 0xFF1E293B, 0xFF38BDF8);
@@ -322,7 +345,7 @@ public class MainActivity extends Activity {
     String actName = vault.getActiveKey().name;
     if ("AUTO".equals(activeCh)) {
       title.setText("AUTO · Stanza [" + actName + "]");
-      sub.setText("Buste: " + vault.entries.size() + " · " + (vault.obfuscatePackets ? "Opaco" : "Raw") + " · " + BustaStore.getSecurityBadge(this, decoyMode));
+      sub.setText("Buste: " + vault.entries.size() + " · " + (clearMode ? "OM CHIARO" : (vault.obfuscatePackets ? "Opaco" : "Raw")) + " · " + BustaStore.getSecurityBadge(this, decoyMode));
       final List<String> threats = isVaultUnlocked() ? SecGuard.auditThreats(this) : Collections.emptyList();
       if (!threats.isEmpty()) {
         TextView warn = new TextView(this);
@@ -395,7 +418,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText("Opzioni & Sicurezza · BustaZero v0.5");
+      title.setText("Opzioni & Sicurezza · BustaZero v0.6");
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + " · Opaco:" + (vault.obfuscatePackets ? "ON" : "OFF") + " · Icona:" + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
@@ -757,15 +780,22 @@ public class MainActivity extends Activity {
     if (!isVaultUnlocked()) return;
     String txt = msgInput.getText().toString().trim(); if (txt.isEmpty()) return;
     try {
-      BustaStore.KeyProfile act = vault.getActiveKey();
-      boolean obf = vault.obfuscatePackets;
-      byte[] wire = BustaCrypto.pack(txt, act.pass, vault.defaultTtlHours, obf);
-      byte[] inner = BustaCrypto.deobfuscatePacket(wire);
-      boolean z = (inner[0] == (byte) 0xB1);
       BustaStore.Entry e = new BustaStore.Entry();
-      e.id = BustaCrypto.packetId(inner); e.text = txt; e.hex = BustaCrypto.toHex(wire);
-      e.channel = activeCh; e.room = act.name;
-      e.status = z ? (obf ? "CODA·ZO" : "CODA·Z") : (obf ? "CODA·O" : "CODA");
+      byte[] wire;
+      if (clearMode) {
+        wire = BustaCrypto.packClear(txt, vault.defaultTtlHours);
+        e.id = BustaCrypto.packetId(wire); e.text = txt; e.hex = BustaCrypto.toHex(wire);
+        e.channel = activeCh; e.room = "OM-CHIARO"; e.status = "OM·TX";
+      } else {
+        BustaStore.KeyProfile act = vault.getActiveKey();
+        boolean obf = vault.obfuscatePackets;
+        wire = BustaCrypto.pack(txt, act.pass, vault.defaultTtlHours, obf);
+        byte[] inner = BustaCrypto.deobfuscatePacket(wire);
+        boolean z = (inner[0] == (byte) 0xB1);
+        e.id = BustaCrypto.packetId(inner); e.text = txt; e.hex = BustaCrypto.toHex(wire);
+        e.channel = activeCh; e.room = act.name;
+        e.status = z ? (obf ? "CODA·ZO" : "CODA·Z") : (obf ? "CODA·O" : "CODA");
+      }
       e.time = BustaStore.now(); e.incoming = false; e.bytes = wire.length;
       e.createdMs = System.currentTimeMillis(); e.ttlHours = vault.defaultTtlHours;
       synchronized (vaultLock) { vault.entries.add(e); saveActiveVault(); }
@@ -786,6 +816,22 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Chiave ECDH ricevuta (" + ep.fp + ") da " + ch, Toast.LENGTH_LONG).show();
         showEcdhDialog(BustaCrypto.toHex(wire), ep.label);
       } catch (Exception ex) { Toast.makeText(this, "ECDH invalido: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
+      return;
+    }
+    if (BustaCrypto.isClearPacket(inner)) {
+      try {
+        String pt = BustaCrypto.unpackClear(inner);
+        synchronized (vaultLock) {
+          for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { if (!ch.startsWith("MULO") && !ch.startsWith("BT")) Toast.makeText(this, "Busta OM " + id + " gia presente", Toast.LENGTH_SHORT).show(); return; }
+          BustaStore.Entry e = new BustaStore.Entry();
+          e.id = id; e.text = pt; e.hex = BustaCrypto.toHex(inner); e.channel = ch; e.room = "OM-CHIARO"; e.status = "OM·RX";
+          e.time = BustaStore.now(); e.incoming = true; e.bytes = inner.length; e.createdMs = System.currentTimeMillis();
+          e.ttlHours = Math.max(1, inner[1] & 0xFF);
+          vault.entries.add(e); saveActiveVault();
+        }
+        renderHeader(); renderMessages();
+        Toast.makeText(this, "Ricevuta busta OM in chiaro " + id + " (" + inner.length + "B)", Toast.LENGTH_SHORT).show();
+      } catch (Exception ex) { Toast.makeText(this, "OM invalido: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
       return;
     }
     boolean added = false;
@@ -814,7 +860,7 @@ public class MainActivity extends Activity {
     }
   }
   private void showImportDialog(String ch) {
-    EditText et = new EditText(this); et.setHint("Incolla HEX busta (opaca o B0/B1/B2)..."); et.setTextColor(0xFFE5E7EB); hardenField(et);
+    EditText et = new EditText(this); et.setHint("Incolla HEX (opaca, B0/B1, ECDH B2 o OM B3)..."); et.setTextColor(0xFFE5E7EB); hardenField(et);
     new AlertDialog.Builder(this).setTitle("Importa Busta / Chiave").setView(et)
       .setPositiveButton("Decifra HEX", (d, w) -> { try { ingestPacket(BustaCrypto.fromHex(et.getText().toString()), ch); } catch (Exception ex) { Toast.makeText(this, "HEX non valido", Toast.LENGTH_SHORT).show(); } })
       .setNeutralButton("Da Foto PNG", (d, w) -> startImportStego())
@@ -828,13 +874,14 @@ public class MainActivity extends Activity {
     }
     for (BustaStore.Entry e : vault.entries) {
       boolean isRelay = "RELAY".equals(e.status);
+      boolean isOm = e.status != null && e.status.startsWith("OM");
       LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
-      int bg = isRelay ? 0xFF1F1B2E : (e.incoming ? 0xFF182230 : 0xFF102A22);
-      int st = isRelay ? 0xFF5B21B6 : (e.incoming ? 0xFF2B3A4E : 0xFF1D4D3D);
+      int bg = isOm ? 0xFF2B1C0E : (isRelay ? 0xFF1F1B2E : (e.incoming ? 0xFF182230 : 0xFF102A22));
+      int st = isOm ? 0xFFD97706 : (isRelay ? 0xFF5B21B6 : (e.incoming ? 0xFF2B3A4E : 0xFF1D4D3D));
       card.setBackground(box(bg, st, 12)); card.setPadding(dp(10), dp(8), dp(10), dp(8));
       LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2); clp.setMargins(e.incoming ? 0 : dp(16), dp(4), e.incoming ? dp(16) : 0, dp(4)); card.setLayoutParams(clp);
       String rm = (e.room == null || e.room.isEmpty()) ? "Principale" : e.room;
-      TextView meta = new TextView(this); meta.setText((e.incoming ? "RX" : "TX") + " · [" + rm + "] · " + e.channel + " · " + e.bytes + "B · " + e.status + " · " + e.time); meta.setTextColor(isRelay ? 0xFFC4B5FD : 0xFF94A3B8); meta.setTextSize(10);
+      TextView meta = new TextView(this); meta.setText((e.incoming ? "RX" : "TX") + " · [" + rm + "] · " + e.channel + " · " + e.bytes + "B · " + e.status + " · " + e.time); meta.setTextColor(isOm ? 0xFFFDBA74 : (isRelay ? 0xFFC4B5FD : 0xFF94A3B8)); meta.setTextSize(10);
       TextView body = new TextView(this); body.setText(e.text); body.setTextColor(0xFFE5E7EB); body.setTextSize(14); body.setPadding(0, dp(4), 0, dp(6));
       TextView hexView = new TextView(this); hexView.setText("ID:" + e.id + " | " + e.hex); hexView.setTypeface(Typeface.MONOSPACE); hexView.setTextColor(0xFF38BDF8); hexView.setTextSize(10);
       hexView.setBackground(box(0xFF0B0F14, 0xFF1E293B, 6)); hexView.setPadding(dp(6), dp(4), dp(6), dp(4)); hexView.setVisibility(View.GONE);
@@ -868,6 +915,12 @@ public class MainActivity extends Activity {
     secBox.setPadding(dp(10), dp(8), dp(10), dp(8));
     if (!threats.isEmpty()) secBox.setOnClickListener(v -> showThreatsDialog(threats));
     opzBox.addView(secBox);
+    Button bLeg = mkMiniBtn("Avviso Legale & Normativa Radio", 0xFF1E293B, 0xFFF59E0B); LinearLayout.LayoutParams lglp = new LinearLayout.LayoutParams(-1, -2); lglp.setMargins(0, dp(6), 0, 0); bLeg.setLayoutParams(lglp); bLeg.setOnClickListener(v -> showLegalWarning(false)); opzBox.addView(bLeg);
+    boolean defOm = decoyMode ? clearMode : BustaStore.isDefaultClearMode(this);
+    Button bDefM = mkBtn("Predefinito avvio: " + (defOm ? "OM (In Chiaro)" : "AES-256 (Cifrato)"), defOm ? 0xFF7C2D12 : 0xFF132620, defOm ? 0xFFFDBA74 : 0xFF10B981);
+    LinearLayout.LayoutParams dmlp = new LinearLayout.LayoutParams(-1, -2); dmlp.setMargins(0, dp(6), 0, 0); bDefM.setLayoutParams(dmlp);
+    bDefM.setOnClickListener(v -> { boolean nxt = !(decoyMode ? clearMode : BustaStore.isDefaultClearMode(this)); if (!decoyMode) BustaStore.setDefaultClearMode(this, nxt); clearMode = nxt; updateModeUi(); updateByteCounter(); renderHeader(); buildOpz(); Toast.makeText(this, "Predefinito avvio: " + (nxt ? "OM (In Chiaro)" : "AES-256 (Cifrato)"), Toast.LENGTH_SHORT).show(); });
+    opzBox.addView(bDefM);
     addSectionTitle(opzBox, "Offuscazione & Camuffamento");
     LinearLayout obfRow = new LinearLayout(this); obfRow.setOrientation(LinearLayout.HORIZONTAL);
     Button bObf = mkBtn("Pacchetti opachi: " + (vault.obfuscatePackets ? "ON" : "OFF"), vault.obfuscatePackets ? 0xFF132620 : 0xFF1E293B, vault.obfuscatePackets ? 0xFF10B981 : 0xFF94A3B8);

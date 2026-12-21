@@ -1,5 +1,19 @@
 # Changelog
 
+## Novita BustaZero v0.6
+
+### 1. Modalita OM (In Chiaro) & Switch Rapido
+- Nuovo formato pacchetto `0xB3` in chiaro (UTF-8 fino a 240 B con CRC-16) compatibile con Audio FSK, WAV, Mulo Wi-Fi, Bluetooth e QR, pensato per uso conforme sulle bande radioamatoriali
+- Interruttore rapido `OM` / `AES` direttamente accanto al campo messaggio, con card arancioni dedicate (`OM·TX` / `OM·RX`) per distinguere a colpo d occhio i messaggi in chiaro
+- Modalita predefinita configurabile in `OPZ`: di fabbrica parte in `OM (In Chiaro)`, commutabile su `AES-256 (Cifrato)` per scelta esplicita
+
+### 2. Avviso Legale In-App
+- Dialogo `WARNING · Avviso Legale` con accettazione esplicita al primo avvio o al primo sblocco post-aggiornamento (mai mostrato sopra la calcolatrice finta per preservare il camuffamento)
+- Sempre rileggibile in qualsiasi momento dal pulsante `Avviso Legale & Normativa Radio` in `OPZ`
+
+---
+**SHA-256 (`BustaZero-v0.6.apk`):** `313ca3384ab5fbde20c465787f6796710c6ae0a7d4dd2dde8a92b0652316cb81`
+
 ## Novita BustaZero v0.5
 
 ### 1. Blindaggio Sicurezza & Crittografia

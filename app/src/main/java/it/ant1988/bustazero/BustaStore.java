@@ -60,6 +60,10 @@ public class BustaStore {
   private static SharedPreferences sp(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
   public static boolean isSetupDone(Context c) { return sp(c).getBoolean("setup", false); }
   public static boolean isWiped(Context c) { return sp(c).getBoolean("wiped", false); }
+  public static boolean isLegalAccepted(Context c) { return sp(c).getBoolean("legalAck", false); }
+  public static void setLegalAccepted(Context c, boolean ok) { sp(c).edit().putBoolean("legalAck", ok).commit(); }
+  public static boolean isDefaultClearMode(Context c) { return sp(c).getBoolean("defClear", true); }
+  public static void setDefaultClearMode(Context c, boolean on) { sp(c).edit().putBoolean("defClear", on).commit(); }
   public static boolean isLockOnPause(Context c) { return sp(c).getBoolean("lockPause", true); }
   public static void setLockOnPause(Context c, boolean on) { sp(c).edit().putBoolean("lockPause", on).commit(); }
   public static int getAutoLockSec(Context c) { return sp(c).getInt("lockSec", 60); }
@@ -153,7 +157,8 @@ public class BustaStore {
     byte[] vKey = BustaCrypto.randomBytes(32);
     String uh = BustaCrypto.hashPin(uPin, salt, PIN_ITER);
     String ph = BustaCrypto.hashPin(pPin, salt, PIN_ITER);
-    SharedPreferences.Editor ed = sp(c).edit().clear()
+    boolean legAck = isLegalAccepted(c);
+    SharedPreferences.Editor ed = sp(c).edit().clear().putBoolean("legalAck", legAck)
       .putBoolean("setup", true).putBoolean("wiped", false)
       .putBoolean("lockPause", true).putInt("lockSec", 60)
       .putString("salt", BustaCrypto.toHex(salt))

@@ -1,0 +1,1 @@
+OM clear-text mode (0xB3) with quick OM/AES toggle, configurable startup default in OPZ and in-app Legal Warning.
