@@ -12,6 +12,10 @@ Offline encrypted store-and-forward messenger for Android (zero external depende
 ## Build
 - **Official zero-dependency CLI build:** `./build.sh` (pure Java, `aapt2`, `javac 17`, `d8`, `zipalign`, `apksigner` — no Gradle required)
 
+## Testing
+- **Pure-JVM regression tests (zero dependencies):** `./test.sh` (covers clear/encrypted deduplication, blind relay, save rollback, vault read/write protection, atomic PIN updates, and two-peer expiry anti-zombie sync; also runs automatically on GitHub Actions).
+- **Device-only checks:** Android Keystore TEE wrapping, live Bluetooth RFCOMM / Wi-Fi Mulo P2P sync, and acoustic FSK microphone tests require physical Android device(s).
+
 ## Legal Notice
 BustaZero is open-source software (GPL-3.0-or-later) built for offline resilience, privacy, and technical experimentation. It operates without central servers or accounts; users are solely responsible for complying with applicable laws and radio spectrum regulations. Transmitting encrypted payloads over amateur radio or PMR446 bands may be restricted or prohibited depending on jurisdiction; use the acoustic FSK modem over wired audio, local WAV files, or legally permitted channels.
 

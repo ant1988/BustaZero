@@ -193,20 +193,13 @@ public class MainActivity extends Activity {
     if (ecdhMyPkt == null) return null;
     return vault.obfuscatePackets ? BustaCrypto.obfuscatePacket(ecdhMyPkt) : ecdhMyPkt;
   }
+  private MessageService msgService() { return new MessageService(vault, vaultLock, this::saveActiveVault, System::currentTimeMillis); }
   private List<byte[]> collectLocalPackets() {
-    List<byte[]> out = new ArrayList<>();
-    boolean purged = false;
-    synchronized (vaultLock) {
-      if (activeVaultKey == null) return out;
-      if (BustaStore.purgeExpired(vault) > 0) { try { saveActiveVault(); purged = true; } catch (Exception ignored) {} }
-      for (BustaStore.Entry e : vault.entries) {
-        if ("RELAY".equals(e.status) && !vault.blindRelay) continue;
-        try { out.add(BustaCrypto.fromHex(e.hex)); } catch (Exception ignored) {}
-      }
-    }
-    if (ecdhAnnounce && ecdhMyPkt != null) out.add(ecdhWirePacket());
-    if (purged) runOnUiThread(() -> { renderHeader(); renderMessages(); });
-    return out;
+    if (activeVaultKey == null) return new ArrayList<>();
+    MessageService.CollectResult cr = msgService().collectOutgoingPackets();
+    if (ecdhAnnounce && ecdhMyPkt != null) cr.packets.add(ecdhWirePacket());
+    if (cr.purged) runOnUiThread(() -> { renderHeader(); renderMessages(); });
+    return cr.packets;
   }
   private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
   private GradientDrawable box(int bg, int stroke, int rad) {
@@ -308,7 +301,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8 · Primo Avvio","BustaZero v0.8 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.1 · Primo Avvio","BustaZero v0.8.1 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText(tr("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro.","PIN-hardened vault (PBKDF2 100k) + Android Keystore TEE. No plaintext keys stored.")); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, tr("Chiave stanza Principale (AES-256)","Main room key (AES-256)"), BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn(tr("Genera Nuova Chiave","Generate New Key"), 0xFF1E293B, 0xFF38BDF8);
@@ -435,7 +428,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8","Options & Security · BustaZero v0.8"));
+      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.1","Options & Security · BustaZero v0.8.1"));
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + BustaStore.tr(" · Opaco:"," · Opaque:") + (obfOn ? "ON" : "OFF") + BustaStore.tr(" · Icona:"," · Icon:") + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
@@ -529,39 +522,7 @@ public class MainActivity extends Activity {
         }).setNegativeButton(tr("Chiudi","Close"), null).show();
     } catch (Exception ex) { Toast.makeText(this, "ECDH err: " + ex.getMessage(), Toast.LENGTH_LONG).show(); }
   }
-  private int recheckRelays() {
-    int dec = 0;
-    synchronized (vaultLock) {
-      for (BustaStore.Entry e : vault.entries) {
-        if (!"RELAY".equals(e.status)) continue;
-        try {
-          byte[] wire = BustaCrypto.fromHex(e.hex);
-          byte[] inner = BustaCrypto.deobfuscatePacket(wire);
-          BustaStore.KeyProfile matched = findKeyAndDecrypt(inner, e, inner != wire);
-          if (matched != null) dec++;
-        } catch (Exception ignored) {}
-      }
-      if (dec > 0) saveActiveVaultSafe();
-    }
-    return dec;
-  }
-  private BustaStore.KeyProfile findKeyAndDecrypt(byte[] inner, BustaStore.Entry target, boolean wasObf) {
-    BustaStore.KeyProfile act = vault.getActiveKey();
-    List<BustaStore.KeyProfile> order = new ArrayList<>();
-    if (act != null) order.add(act);
-    for (BustaStore.KeyProfile k : vault.keys) if (k != act) order.add(k);
-    for (BustaStore.KeyProfile k : order) {
-      if (k.pass == null || k.pass.isEmpty()) continue;
-      try {
-        String pt = BustaCrypto.unpack(inner, k.pass);
-        target.text = pt; target.room = k.name;
-        boolean z = (inner[0] == (byte) 0xB1);
-        target.status = z ? (wasObf ? "RX·ZO" : "RX·Z") : (wasObf ? "RX·O" : "RX OK");
-        return k;
-      } catch (Exception ignored) {}
-    }
-    return null;
-  }
+  private int recheckRelays() { return msgService().recheckRelays(); }
   private void ensureBtPerm(Runnable action) {
     if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED) {
       pendingBtAction = action; suppressNextPauseLock = true;
@@ -796,93 +757,31 @@ public class MainActivity extends Activity {
   private void sendCurrent() {
     if (!isVaultUnlocked()) return;
     String txt = msgInput.getText().toString().trim(); if (txt.isEmpty()) return;
-    try {
-      BustaStore.Entry e = new BustaStore.Entry();
-      byte[] wire;
-      if (clearMode) {
-        wire = BustaCrypto.packClear(txt, vault.defaultTtlHours);
-        e.id = BustaCrypto.packetId(wire); e.text = txt; e.hex = BustaCrypto.toHex(wire);
-        e.channel = activeCh; e.room = "OM-CHIARO"; e.status = "OM·TX";
-      } else {
-        BustaStore.KeyProfile act = vault.getActiveKey();
-        boolean obf = vault.obfuscatePackets;
-        wire = BustaCrypto.pack(txt, act.pass, vault.defaultTtlHours, obf);
-        byte[] inner = BustaCrypto.deobfuscatePacket(wire);
-        boolean z = (inner[0] == (byte) 0xB1);
-        e.id = BustaCrypto.packetId(inner); e.text = txt; e.hex = BustaCrypto.toHex(wire);
-        e.channel = activeCh; e.room = act.name;
-        e.status = z ? (obf ? "CODA·ZO" : "CODA·Z") : (obf ? "CODA·O" : "CODA");
-      }
-      e.time = BustaStore.now(); e.incoming = false; e.bytes = wire.length;
-      e.createdMs = System.currentTimeMillis(); e.ttlHours = vault.defaultTtlHours;
-      synchronized (vaultLock) { vault.entries.add(e); try { saveActiveVault(); } catch (Exception saveEx) { vault.entries.remove(vault.entries.size() - 1); throw saveEx; } }
-      msgInput.setText(""); renderHeader(); renderMessages();
-    } catch (Exception ex) { Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show(); }
+    MessageService.SendResult sr = msgService().send(txt, activeCh, clearMode);
+    if (sr.ok) { msgInput.setText(""); renderHeader(); renderMessages(); }
+    else if (sr.error != null && !sr.error.isEmpty()) Toast.makeText(this, sr.error, Toast.LENGTH_LONG).show();
   }
   private void ingestPacket(byte[] wire, String ch) {
     if (!isVaultUnlocked()) return;
-    byte[] inner = BustaCrypto.deobfuscatePacket(wire);
-    boolean wasObf = (inner != wire);
-    String id = BustaCrypto.packetId(inner);
-    if (EcdhHelper.isEcdhPacket(inner)) {
-      if (ecdhMyPkt != null && id.equals(BustaCrypto.packetId(ecdhMyPkt))) return;
-      boolean autoCh = ch.startsWith("MULO") || ch.startsWith("BT");
-      if (autoCh && !seenEcdhIds.add(id)) return;
-      try {
-        EcdhHelper.Packet ep = EcdhHelper.parse(inner);
-        Toast.makeText(this, BustaStore.tr("Chiave ECDH ricevuta (","ECDH key received (") + ep.fp + BustaStore.tr(") da ",") from ") + ch, Toast.LENGTH_LONG).show();
-        showEcdhDialog(BustaCrypto.toHex(wire), ep.label);
-      } catch (Exception ex) { Toast.makeText(this, BustaStore.tr("ECDH invalido: ","Invalid ECDH: ") + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
-      return;
-    }
-    if (BustaCrypto.isClearPacket(inner)) {
-      try {
-        String pt = BustaCrypto.unpackClear(inner);
-        synchronized (vaultLock) {
-          if ((ch.startsWith("MULO") || ch.startsWith("BT")) && vault.isExpiredId(id, System.currentTimeMillis())) return;
-          for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { if (!ch.startsWith("MULO") && !ch.startsWith("BT")) Toast.makeText(this, BustaStore.tr("Busta OM ","OM Envelope ") + id + BustaStore.tr(" gia presente"," already exists"), Toast.LENGTH_SHORT).show(); return; }
-          BustaStore.Entry e = new BustaStore.Entry();
-          e.id = id; e.text = pt; e.hex = BustaCrypto.toHex(inner); e.channel = ch; e.room = "OM-CHIARO"; e.status = "OM·RX";
-          e.time = BustaStore.now(); e.incoming = true; e.bytes = inner.length; e.createdMs = System.currentTimeMillis();
-          e.ttlHours = Math.max(1, inner[1] & 0xFF);
-          vault.entries.add(e);
-          try { saveActiveVault(); } catch (Exception saveEx) { vault.entries.remove(vault.entries.size() - 1); throw saveEx; }
-        }
-        renderHeader(); renderMessages();
-        Toast.makeText(this, BustaStore.tr("Ricevuta busta OM in chiaro ","Clear-text OM envelope received ") + id + " (" + inner.length + "B)", Toast.LENGTH_SHORT).show();
-      } catch (Exception ex) { Toast.makeText(this, BustaStore.tr("OM invalido: ","Invalid OM: ") + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
-      return;
-    }
-    boolean added = false;
-    String roomLabel = "", saveErr = null;
-    synchronized (vaultLock) {
-      if ((ch.startsWith("MULO") || ch.startsWith("BT")) && vault.isExpiredId(id, System.currentTimeMillis())) return;
-      for (BustaStore.Entry x : vault.entries) if (id.equals(x.id)) { if (!ch.startsWith("MULO") && !ch.startsWith("BT")) Toast.makeText(this, BustaStore.tr("Busta ","Envelope ") + id + BustaStore.tr(" gia presente"," already exists"), Toast.LENGTH_SHORT).show(); return; }
-      List<BustaStore.Entry> prevEntries = new ArrayList<>(vault.entries);
-      LinkedHashMap<String, Long> prevExp = new LinkedHashMap<>(vault.expiredIds);
-      BustaStore.Entry e = new BustaStore.Entry();
-      e.id = id; e.hex = BustaCrypto.toHex(wire); e.channel = ch; e.time = BustaStore.now();
-      e.incoming = true; e.bytes = wire.length; e.createdMs = System.currentTimeMillis();
-      e.ttlHours = Math.max(1, inner.length > 1 ? (inner[1] & 0xFF) : 8);
-      BustaStore.KeyProfile matched = findKeyAndDecrypt(inner, e, wasObf);
-      if (matched != null) {
-        roomLabel = matched.name; vault.entries.add(e); added = true;
-      } else if (vault.blindRelay) {
-        e.text = BustaStore.tr("[Busta cifrata · Mulo cieco DTN · TTL ","[Encrypted envelope · Blind Mulo DTN · TTL ") + e.ttlHours + "h]";
-        e.room = "RELAY"; e.status = "RELAY";
-        vault.entries.add(e); BustaStore.purgeExpired(vault); added = true; roomLabel = "RELAY";
-      }
-      if (added) {
-        try { saveActiveVault(); }
-        catch (Exception ex) { vault.entries = prevEntries; vault.expiredIds = prevExp; added = false; saveErr = ex.getMessage(); }
-      }
-    }
-    if (saveErr != null) { Toast.makeText(this, tr("Errore salvataggio vault: ","Vault save error: ") + saveErr, Toast.LENGTH_LONG).show(); return; }
-    if (added) {
+    MessageService.ReceiveResult r = msgService().receive(wire, ch);
+    boolean autoCh = ch != null && (ch.startsWith("MULO") || ch.startsWith("BT"));
+    if (r.status == MessageService.Status.ECDH) {
+      if (ecdhMyPkt != null && r.id.equals(BustaCrypto.packetId(ecdhMyPkt))) return;
+      if (autoCh && !seenEcdhIds.add(r.id)) return;
+      Toast.makeText(this, BustaStore.tr("Chiave ECDH ricevuta (","ECDH key received (") + r.ecdhFp + BustaStore.tr(") da ",") from ") + ch, Toast.LENGTH_LONG).show();
+      showEcdhDialog(BustaCrypto.toHex(wire), r.ecdhLabel);
+    } else if (r.status == MessageService.Status.ACCEPTED) {
       renderHeader(); renderMessages();
-      Toast.makeText(this, BustaStore.tr("Ricevuta busta ","Envelope received ") + id + " [" + roomLabel + "] (" + wire.length + "B)", Toast.LENGTH_SHORT).show();
-    } else {
+      if (r.isClear) Toast.makeText(this, BustaStore.tr("Ricevuta busta OM in chiaro ","Clear-text OM envelope received ") + r.id + " (" + r.wireBytes + "B)", Toast.LENGTH_SHORT).show();
+      else Toast.makeText(this, BustaStore.tr("Ricevuta busta ","Envelope received ") + r.id + " [" + r.roomLabel + "] (" + r.wireBytes + "B)", Toast.LENGTH_SHORT).show();
+    } else if (r.status == MessageService.Status.DUPLICATE) {
+      if (!autoCh) Toast.makeText(this, (r.isClear ? BustaStore.tr("Busta OM ","OM Envelope ") : BustaStore.tr("Busta ","Envelope ")) + r.id + BustaStore.tr(" gia presente"," already exists"), Toast.LENGTH_SHORT).show();
+    } else if (r.status == MessageService.Status.DROPPED_RELAY_OFF) {
       Toast.makeText(this, tr("Busta ignota scartata (Relay OFF)","Unknown envelope dropped (Relay OFF)"), Toast.LENGTH_SHORT).show();
+    } else if (r.status == MessageService.Status.SAVE_FAILED) {
+      Toast.makeText(this, tr("Errore salvataggio vault: ","Vault save error: ") + r.error, Toast.LENGTH_LONG).show();
+    } else if (r.status == MessageService.Status.INVALID) {
+      Toast.makeText(this, tr("Pacchetto invalido: ","Invalid packet: ") + r.error, Toast.LENGTH_SHORT).show();
     }
   }
   private void showImportDialog(String ch) {
