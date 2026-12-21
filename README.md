@@ -13,6 +13,9 @@ Offline encrypted store-and-forward messenger for Android (zero external depende
 - **Standard Gradle (F-Droid):** `gradle assembleRelease`
 - **Fast local CLI build:** `./build.sh` (uses `aapt2`, `javac 17`, `d8`, `zipalign`, `apksigner`)
 
+## Legal Notice
+BustaZero is open-source software (GPL-3.0-or-later) built for offline resilience, privacy, and technical experimentation. It operates without central servers or accounts; users are solely responsible for complying with applicable laws and radio spectrum regulations. Transmitting encrypted payloads over amateur radio or PMR446 bands may be restricted or prohibited depending on jurisdiction; use the acoustic FSK modem over wired audio, local WAV files, or legally permitted channels.
+
 ## License
 GNU General Public License v3.0 or later (`LICENSE`).
 
