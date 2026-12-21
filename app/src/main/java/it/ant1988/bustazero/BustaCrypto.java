@@ -19,6 +19,7 @@ public class BustaCrypto {
   public static final int TAG_LEN = 16;
   public static final int MAX_PLAIN = MAX_BYTES - HEADER_LEN - TAG_LEN;
   public static final int MAX_PLAIN_OBF = 202;
+  public static final int MAX_PLAIN_OM = 240;
   private static final byte[] KDF_SALT = "BZ2-GROUP-KDF-V1".getBytes(StandardCharsets.UTF_8);
   private static final byte[] OBF_TAG = "BZ-OBF-V1".getBytes(StandardCharsets.UTF_8);
   private static final byte[] OBF_CHK = "BZ-OBF-CHK".getBytes(StandardCharsets.UTF_8);
@@ -168,6 +169,32 @@ public class BustaCrypto {
     byte[] out = new byte[HEADER_LEN + ct.length];
     System.arraycopy(aad, 0, out, 0, 6); System.arraycopy(iv, 0, out, 6, 12); System.arraycopy(ct, 0, out, 18, ct.length);
     return obfuscate ? obfuscatePacket(out) : out;
+  }
+  public static boolean isClearPacket(byte[] pkt) {
+    return pkt != null && pkt.length >= 34 && pkt.length <= MAX_BYTES && (pkt[0] & 0xFF) == 0xB3;
+  }
+  public static byte[] packClear(String msg, int ttl) {
+    byte[] raw = msg.getBytes(StandardCharsets.UTF_8);
+    if (raw.length == 0 || raw.length > MAX_PLAIN_OM) throw new IllegalArgumentException("OM max " + MAX_PLAIN_OM + "B");
+    int total = Math.max(34, 8 + raw.length + 2);
+    byte[] out = new byte[total];
+    byte[] id = randomBytes(4);
+    out[0] = (byte) 0xB3; out[1] = (byte) (ttl & 0xFF);
+    System.arraycopy(id, 0, out, 2, 4);
+    out[6] = (byte) ((raw.length >> 8) & 0xFF); out[7] = (byte) (raw.length & 0xFF);
+    System.arraycopy(raw, 0, out, 8, raw.length);
+    int crc = crc16(out, 0, total - 2);
+    out[total - 2] = (byte) ((crc >> 8) & 0xFF); out[total - 1] = (byte) (crc & 0xFF);
+    return out;
+  }
+  public static String unpackClear(byte[] pkt) {
+    if (!isClearPacket(pkt)) throw new IllegalArgumentException("Pacchetto OM non valido");
+    int total = pkt.length;
+    int gotCrc = ((pkt[total - 2] & 0xFF) << 8) | (pkt[total - 1] & 0xFF);
+    if (gotCrc != crc16(pkt, 0, total - 2)) throw new IllegalArgumentException("CRC OM non valido");
+    int tLen = ((pkt[6] & 0xFF) << 8) | (pkt[7] & 0xFF);
+    if (tLen < 1 || 8 + tLen + 2 > total) throw new IllegalArgumentException("Lunghezza OM corrotta");
+    return new String(pkt, 8, tLen, StandardCharsets.UTF_8);
   }
   public static String unpack(byte[] pkt, String pass) throws Exception {
     if (pkt == null || pkt.length < HEADER_LEN + TAG_LEN || pkt.length > MAX_BYTES) throw new IllegalArgumentException("Lunghezza busta non valida");
