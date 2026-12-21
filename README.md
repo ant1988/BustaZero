@@ -10,8 +10,7 @@ Offline encrypted store-and-forward messenger for Android (zero external depende
 - **Hardware-Backed Security, Compliance & Stealth:** First-run setup wizard, mandatory in-app Legal & Radio Compliance Warning (never shown over the decoy calculator), vault keys double-wrapped with PIN (PBKDF2-SHA256 100k) + Android Keystore TEE (RAM-only while unlocked, zeroed on lock), cryptographic key destruction on wipe, calculator PIN backoff, isolated decoy vault (`buste_decoy.bin`) via Duress PIN, instant auto-lock on `onPause` + inactivity timer, `FLAG_SECURE`, incognito IME, Accessibility/debugger audit (`SecGuard`), and switchable Calculator launcher icon.
 
 ## Build
-- **Standard Gradle (F-Droid):** `gradle assembleRelease`
-- **Fast local CLI build:** `./build.sh` (uses `aapt2`, `javac 17`, `d8`, `zipalign`, `apksigner`)
+- **Official zero-dependency CLI build:** `./build.sh` (pure Java, `aapt2`, `javac 17`, `d8`, `zipalign`, `apksigner` — no Gradle required)
 
 ## Legal Notice
 BustaZero is open-source software (GPL-3.0-or-later) built for offline resilience, privacy, and technical experimentation. It operates without central servers or accounts; users are solely responsible for complying with applicable laws and radio spectrum regulations. Transmitting encrypted payloads over amateur radio or PMR446 bands may be restricted or prohibited depending on jurisdiction; use the acoustic FSK modem over wired audio, local WAV files, or legally permitted channels.
