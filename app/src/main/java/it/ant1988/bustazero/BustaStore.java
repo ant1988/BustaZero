@@ -3,7 +3,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
@@ -16,6 +21,7 @@ public class BustaStore {
   public static final int MAX_RELAYS = 50;
   public static final int PIN_ITER = 100000;
   public static final int LEGACY_ITER = 25000;
+  private static final Object IO_LOCK = new Object();
   public static class KeyProfile {
     public String name, pass;
     public KeyProfile() {}
@@ -26,13 +32,20 @@ public class BustaStore {
     public boolean incoming;
     public int bytes, ttlHours = 8;
     public long createdMs = 0;
+    public Entry copy() { Entry c = new Entry(); c.id = id; c.text = text; c.hex = hex; c.channel = channel; c.status = status; c.time = time; c.room = room; c.incoming = incoming; c.bytes = bytes; c.ttlHours = ttlHours; c.createdMs = createdMs; return c; }
   }
   public static class Vault {
     public String pass = "", activeKeyName = "Principale";
     public boolean blindRelay = true, obfuscatePackets = true;
     public int defaultTtlHours = 8, localExpireHours = 0;
     public List<KeyProfile> keys = new ArrayList<>();
+    public static final int MAX_EXPIRED_IDS = 512;
+    public static final long EXPIRED_RETENTION_MS = 7L * 24L * 3600_000L;
     public List<Entry> entries = new ArrayList<>();
+    public LinkedHashMap<String, Long> expiredIds = new LinkedHashMap<>();
+    public void pruneExpiredIds(long nowMs) { expiredIds.entrySet().removeIf(me -> me.getValue() <= nowMs); }
+    public void recordExpiredId(String id, long untilMs, long nowMs) { if (id == null || id.isEmpty()) return; pruneExpiredIds(nowMs); expiredIds.remove(id); expiredIds.put(id, untilMs); while (expiredIds.size() > MAX_EXPIRED_IDS) { Iterator<String> ki = expiredIds.keySet().iterator(); if (ki.hasNext()) { ki.next(); ki.remove(); } else break; } }
+    public boolean isExpiredId(String id, long nowMs) { if (id == null || id.isEmpty()) return false; Long u = expiredIds.get(id); if (u == null) return false; if (u <= nowMs) { expiredIds.remove(id); return false; } return true; }
     public KeyProfile getActiveKey() {
       for (KeyProfile k : keys) if (k.name.equals(activeKeyName)) return k;
       if (!keys.isEmpty()) { activeKeyName = keys.get(0).name; return keys.get(0); }
@@ -87,7 +100,12 @@ public class BustaStore {
     int it = sp(c).getInt(decoy ? "dwiter" : "witer", PIN_ITER);
     return (tee ? "TEE+PIN" : "PIN-Wrap") + " " + (it / 1000) + "k";
   }
-  private static boolean wrapAndStoreKey(Context c, boolean decoy, String pin, byte[] vaultKey) throws Exception {
+  private static class WrappedKey {
+    final String wHex, sHex; final boolean teeOk;
+    WrappedKey(String w, String s, boolean t) { wHex = w; sHex = s; teeOk = t; }
+  }
+  private static WrappedKey prepareWrappedKey(boolean decoy, String pin, byte[] vaultKey) throws Exception {
+    if (vaultKey == null || vaultKey.length != 32) throw new IllegalArgumentException(tr("Chiave vault non valida","Invalid vault key"));
     byte[] wsalt = BustaCrypto.randomBytes(16);
     byte[] kek = BustaCrypto.deriveKey(pin, wsalt, PIN_ITER);
     byte[] pinBlob;
@@ -103,21 +121,20 @@ public class BustaStore {
       packed = new byte[1 + pinBlob.length]; packed[0] = 0x01;
       System.arraycopy(pinBlob, 0, packed, 1, pinBlob.length);
     } finally { BustaCrypto.wipe(pinBlob); }
-    SharedPreferences.Editor ed = sp(c).edit();
-    if (!decoy) {
-      ed.putString("wvk", BustaCrypto.toHex(packed)).putString("wsalt", BustaCrypto.toHex(wsalt))
-        .putInt("witer", PIN_ITER).putBoolean("tee", teeOk).putBoolean("postPanic", false).remove("vk");
-    } else {
-      ed.putString("wdvk", BustaCrypto.toHex(packed)).putString("dwsalt", BustaCrypto.toHex(wsalt))
-        .putInt("dwiter", PIN_ITER).putBoolean("dtee", teeOk).putBoolean("dPostPanic", false).remove("dvk");
-    }
-    ed.commit();
-    return teeOk;
+    WrappedKey wk = new WrappedKey(BustaCrypto.toHex(packed), BustaCrypto.toHex(wsalt), teeOk);
+    byte[] chk = unwrapKeyValues(decoy, pin, wk.wHex, wk.sHex, PIN_ITER);
+    try { if (!Arrays.equals(chk, vaultKey)) throw new IOException(tr("Verifica chiave fallita","Key verification failed")); }
+    finally { BustaCrypto.wipe(chk); }
+    return wk;
   }
-  private static byte[] unwrapStoredKey(Context c, boolean decoy, String pin) throws Exception {
-    String wHex = sp(c).getString(decoy ? "wdvk" : "wvk", null);
-    String sHex = sp(c).getString(decoy ? "dwsalt" : "wsalt", null);
-    int iter = sp(c).getInt(decoy ? "dwiter" : "witer", PIN_ITER);
+  private static void putWrappedKey(SharedPreferences.Editor ed, boolean decoy, WrappedKey wk) {
+    if (!decoy) {
+      ed.putString("wvk", wk.wHex).putString("wsalt", wk.sHex).putInt("witer", PIN_ITER).putBoolean("tee", wk.teeOk).putBoolean("postPanic", false).remove("vk");
+    } else {
+      ed.putString("wdvk", wk.wHex).putString("dwsalt", wk.sHex).putInt("dwiter", PIN_ITER).putBoolean("dtee", wk.teeOk).putBoolean("dPostPanic", false).remove("dvk");
+    }
+  }
+  private static byte[] unwrapKeyValues(boolean decoy, String pin, String wHex, String sHex, int iter) throws Exception {
     if (wHex == null || sHex == null) throw new IllegalStateException(BustaStore.tr("Chiave vault non trovata","Vault key not found"));
     byte[] packed = BustaCrypto.fromHex(wHex);
     if (packed.length < 30) throw new IllegalArgumentException(BustaStore.tr("Chiave vault corrotta","Corrupted vault key"));
@@ -127,6 +144,9 @@ public class BustaStore {
     byte[] kek = BustaCrypto.deriveKey(pin, BustaCrypto.fromHex(sHex), iter);
     try { return BustaCrypto.decryptBlob(pinBlob, kek); }
     finally { BustaCrypto.wipe(kek); BustaCrypto.wipe(pinBlob); }
+  }
+  private static byte[] unwrapStoredKey(Context c, boolean decoy, String pin) throws Exception {
+    return unwrapKeyValues(decoy, pin, sp(c).getString(decoy ? "wdvk" : "wvk", null), sp(c).getString(decoy ? "dwsalt" : "wsalt", null), sp(c).getInt(decoy ? "dwiter" : "witer", PIN_ITER));
   }
   public static Vault buildDefaultDecoyVault() {
     Vault dv = new Vault();
@@ -153,14 +173,22 @@ public class BustaStore {
     return dv;
   }
   public static UnlockResult setup(Context c, String uPin, String pPin, String dPin, String pass) throws Exception {
-    SecGuard.deleteKey(SecGuard.ALIAS_MAIN);
-    SecGuard.deleteKey(SecGuard.ALIAS_DECOY);
-    shred(new File(c.getFilesDir(), VAULT));
-    shred(new File(c.getFilesDir(), DECOY_VAULT));
     byte[] salt = BustaCrypto.randomBytes(16);
     byte[] vKey = BustaCrypto.randomBytes(32);
     String uh = BustaCrypto.hashPin(uPin, salt, PIN_ITER);
     String ph = BustaCrypto.hashPin(pPin, salt, PIN_ITER);
+    boolean hasD = dPin != null && !dPin.isEmpty();
+    Vault v = new Vault(); v.upsertKey("Principale", pass, true);
+    File mainStage = new File(c.getFilesDir(), VAULT + ".stage");
+    File decoyStage = hasD ? new File(c.getFilesDir(), DECOY_VAULT + ".stage") : null;
+    WrappedKey mainWk = prepareWrappedKey(false, uPin, vKey);
+    saveVaultToFile(v, vKey, mainStage);
+    WrappedKey decoyWk = null;
+    if (hasD) {
+      byte[] dKey = BustaCrypto.randomBytes(32);
+      try { decoyWk = prepareWrappedKey(true, dPin, dKey); saveVaultToFile(buildDefaultDecoyVault(), dKey, decoyStage); }
+      finally { BustaCrypto.wipe(dKey); }
+    }
     boolean legAck = isLegalAccepted(c); String curLang = getLang(c);
     SharedPreferences.Editor ed = sp(c).edit().clear().putBoolean("legalAck", legAck).putString("lang", curLang)
       .putBoolean("setup", true).putBoolean("wiped", false)
@@ -168,17 +196,18 @@ public class BustaStore {
       .putString("salt", BustaCrypto.toHex(salt))
       .putString("uh", uh).putInt("ui", PIN_ITER)
       .putString("ph", ph).putInt("pi", PIN_ITER);
-    if (dPin != null && !dPin.isEmpty()) ed.putString("dh", BustaCrypto.hashPin(dPin, salt, PIN_ITER)).putInt("di", PIN_ITER);
-    ed.commit();
-    boolean tee = wrapAndStoreKey(c, false, uPin, vKey);
-    Vault v = new Vault(); v.upsertKey("Principale", pass, true);
-    saveVault(c, v, vKey, false);
-    if (dPin != null && !dPin.isEmpty()) {
-      byte[] dKey = BustaCrypto.randomBytes(32);
-      try { wrapAndStoreKey(c, true, dPin, dKey); saveVault(c, buildDefaultDecoyVault(), dKey, true); }
-      finally { BustaCrypto.wipe(dKey); }
+    putWrappedKey(ed, false, mainWk);
+    if (hasD) { ed.putString("dh", BustaCrypto.hashPin(dPin, salt, PIN_ITER)).putInt("di", PIN_ITER); putWrappedKey(ed, true, decoyWk); }
+    if (!ed.commit()) {
+      if (mainStage.isFile()) mainStage.delete();
+      if (decoyStage != null && decoyStage.isFile()) decoyStage.delete();
+      BustaCrypto.wipe(vKey);
+      throw new IOException(tr("Salvataggio configurazione fallito","Configuration save failed"));
     }
-    UnlockResult res = new UnlockResult(); res.vault = v; res.key = vKey; res.teeBacked = tee;
+    replaceFileAtomic(mainStage, new File(c.getFilesDir(), VAULT));
+    if (hasD) replaceFileAtomic(decoyStage, new File(c.getFilesDir(), DECOY_VAULT));
+    else shred(new File(c.getFilesDir(), DECOY_VAULT));
+    UnlockResult res = new UnlockResult(); res.vault = v; res.key = vKey; res.teeBacked = mainWk.teeOk;
     return res;
   }
   public static UnlockResult openWithPin(Context c, String pin, boolean decoy) throws Exception {
@@ -191,32 +220,40 @@ public class BustaStore {
     boolean postPanic = sp(c).getBoolean(ppPref, false);
     if (postPanic || (wHex == null && legHex == null)) {
       byte[] nk = BustaCrypto.randomBytes(32);
-      boolean tee = wrapAndStoreKey(c, decoy, pin, nk);
+      WrappedKey wk = prepareWrappedKey(decoy, pin, nk);
       Vault v = decoy ? buildDefaultDecoyVault() : new Vault();
       if (!decoy) v.upsertKey("Principale", BustaCrypto.genPassphrase(), true);
-      saveVault(c, v, nk, decoy);
-      res.vault = v; res.key = nk; res.teeBacked = tee;
+      File stg = new File(c.getFilesDir(), (decoy ? DECOY_VAULT : VAULT) + ".stage");
+      saveVaultToFile(v, nk, stg);
+      SharedPreferences.Editor ed = sp(c).edit();
+      putWrappedKey(ed, decoy, wk);
+      if (!ed.commit()) { if (stg.isFile()) stg.delete(); BustaCrypto.wipe(nk); throw new IOException(tr("Inizializzazione vault fallita","Vault initialization failed")); }
+      replaceFileAtomic(stg, new File(c.getFilesDir(), decoy ? DECOY_VAULT : VAULT));
+      res.vault = v; res.key = nk; res.teeBacked = wk.teeOk;
       return res;
     }
     if (wHex == null && legHex != null) {
       byte[] vk = BustaCrypto.fromHex(legHex);
-      boolean tee = wrapAndStoreKey(c, decoy, pin, vk);
+      Vault v = loadVault(c, vk, decoy);
+      WrappedKey wk = prepareWrappedKey(decoy, pin, vk);
+      SharedPreferences.Editor ed = sp(c).edit();
+      putWrappedKey(ed, decoy, wk);
       String sh = sp(c).getString("salt", null);
       if (sh != null) {
         byte[] salt = BustaCrypto.fromHex(sh);
-        SharedPreferences.Editor ed = sp(c).edit();
         if (!decoy) { ed.putString("uh", BustaCrypto.hashPin(pin, salt, PIN_ITER)).putInt("ui", PIN_ITER); }
         else { ed.putString("dh", BustaCrypto.hashPin(pin, salt, PIN_ITER)).putInt("di", PIN_ITER); }
-        if (!decoy && !hasDuressPin(c)) { ed.remove("dvk"); shred(new File(c.getFilesDir(), DECOY_VAULT)); }
-        ed.commit();
+        if (!decoy && !hasDuressPin(c)) ed.remove("dvk");
       }
-      res.key = vk; res.teeBacked = tee;
-      res.vault = loadVault(c, vk, decoy);
+      if (!ed.commit()) { BustaCrypto.wipe(vk); throw new IOException(tr("Migrazione vault fallita","Vault migration failed")); }
+      if (!decoy && !hasDuressPin(c)) shred(new File(c.getFilesDir(), DECOY_VAULT));
+      res.key = vk; res.teeBacked = wk.teeOk; res.vault = v;
       return res;
     }
     byte[] vk = unwrapStoredKey(c, decoy, pin);
+    try { res.vault = loadVault(c, vk, decoy); }
+    catch (Exception ex) { BustaCrypto.wipe(vk); throw ex; }
     res.key = vk; res.teeBacked = sp(c).getBoolean(decoy ? "dtee" : "tee", false);
-    res.vault = loadVault(c, vk, decoy);
     return res;
   }
   public static void updatePins(Context c, String uPin, String pPin, String dPin, byte[] currentMainKey) throws Exception {
@@ -228,19 +265,28 @@ public class BustaStore {
     if (hasU && ((!hasP && checkPanicPin(c, uPin)) || (!hasD && checkDuressPin(c, uPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Sblocco uguale a Panico o Civetta","Unlock PIN matches Panic or Decoy"));
     if (hasP && ((!hasU && checkUnlockPin(c, pPin)) || (!hasD && checkDuressPin(c, pPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Panico uguale a Sblocco o Civetta","Panic PIN matches Unlock or Decoy"));
     if (hasD && ((!hasU && checkUnlockPin(c, dPin)) || (!hasP && checkPanicPin(c, dPin)))) throw new IllegalArgumentException(BustaStore.tr("PIN Civetta uguale a Sblocco o Panico","Decoy PIN matches Unlock or Panic"));
-    SharedPreferences.Editor ed = sp(c).edit().putString("salt", BustaCrypto.toHex(salt));
-    if (hasU) ed.putString("uh", BustaCrypto.hashPin(uPin, salt, PIN_ITER)).putInt("ui", PIN_ITER);
-    if (hasP) ed.putString("ph", BustaCrypto.hashPin(pPin, salt, PIN_ITER)).putInt("pi", PIN_ITER);
-    if (hasD) ed.putString("dh", BustaCrypto.hashPin(dPin, salt, PIN_ITER)).putInt("di", PIN_ITER);
-    ed.commit();
-    if (hasU && currentMainKey != null) wrapAndStoreKey(c, false, uPin, currentMainKey);
+    WrappedKey mainWk = null;
+    if (hasU) {
+      if (currentMainKey == null) throw new IllegalStateException(tr("Chiave vault assente","Vault key missing"));
+      mainWk = prepareWrappedKey(false, uPin, currentMainKey);
+    }
+    WrappedKey decoyWk = null;
+    File decoyStage = null;
     if (hasD) {
-      SecGuard.deleteKey(SecGuard.ALIAS_DECOY);
-      shred(new File(c.getFilesDir(), DECOY_VAULT));
+      decoyStage = new File(c.getFilesDir(), DECOY_VAULT + ".stage");
       byte[] dKey = BustaCrypto.randomBytes(32);
-      try { wrapAndStoreKey(c, true, dPin, dKey); saveVault(c, buildDefaultDecoyVault(), dKey, true); }
+      try { decoyWk = prepareWrappedKey(true, dPin, dKey); saveVaultToFile(buildDefaultDecoyVault(), dKey, decoyStage); }
       finally { BustaCrypto.wipe(dKey); }
     }
+    SharedPreferences.Editor ed = sp(c).edit().putString("salt", BustaCrypto.toHex(salt));
+    if (hasU) { ed.putString("uh", BustaCrypto.hashPin(uPin, salt, PIN_ITER)).putInt("ui", PIN_ITER); putWrappedKey(ed, false, mainWk); }
+    if (hasP) ed.putString("ph", BustaCrypto.hashPin(pPin, salt, PIN_ITER)).putInt("pi", PIN_ITER);
+    if (hasD) { ed.putString("dh", BustaCrypto.hashPin(dPin, salt, PIN_ITER)).putInt("di", PIN_ITER); putWrappedKey(ed, true, decoyWk); }
+    if (!ed.commit()) {
+      if (decoyStage != null && decoyStage.isFile()) decoyStage.delete();
+      throw new IOException(tr("Salvataggio PIN fallito","PIN save failed"));
+    }
+    if (decoyStage != null) replaceFileAtomic(decoyStage, new File(c.getFilesDir(), DECOY_VAULT));
   }
   public static void clearDuressPin(Context c) {
     SecGuard.deleteKey(SecGuard.ALIAS_DECOY);
@@ -268,8 +314,9 @@ public class BustaStore {
       return BustaCrypto.eqHex(BustaCrypto.hashPin(pin, BustaCrypto.fromHex(sp(c).getString("salt", "")), it), sp(c).getString("ph", ""));
     } catch (Exception e) { return false; }
   }
-  public static int purgeExpired(Vault v) {
-    long nowMs = System.currentTimeMillis();
+  public static int purgeExpired(Vault v) { return purgeExpired(v, System.currentTimeMillis()); }
+  public static int purgeExpired(Vault v, long nowMs) {
+    v.pruneExpiredIds(nowMs);
     int removed = 0;
     Iterator<Entry> it = v.entries.iterator();
     while (it.hasNext()) {
@@ -277,10 +324,19 @@ public class BustaStore {
       if (e.createdMs <= 0) continue;
       if ("RELAY".equals(e.status)) {
         long ttlMs = (long) Math.max(1, e.ttlHours) * 3600_000L;
-        if (nowMs - e.createdMs > ttlMs) { it.remove(); removed++; }
+        if (nowMs - e.createdMs > ttlMs) {
+          long untilMs = Math.min(nowMs + Vault.EXPIRED_RETENTION_MS, Math.max(nowMs + 24L * 3600_000L, e.createdMs + ttlMs));
+          v.recordExpiredId(e.id, untilMs, nowMs);
+          it.remove(); removed++;
+        }
       } else if (v.localExpireHours > 0) {
         long locMs = (long) v.localExpireHours * 3600_000L;
-        if (nowMs - e.createdMs > locMs) { it.remove(); removed++; }
+        if (nowMs - e.createdMs > locMs) {
+          long ttlMs = (long) Math.max(1, e.ttlHours) * 3600_000L;
+          long untilMs = Math.min(nowMs + Vault.EXPIRED_RETENTION_MS, Math.max(nowMs + 24L * 3600_000L, e.createdMs + ttlMs));
+          v.recordExpiredId(e.id, untilMs, nowMs);
+          it.remove(); removed++;
+        }
       }
     }
     int relays = v.countRelays();
@@ -293,18 +349,21 @@ public class BustaStore {
     }
     return removed;
   }
-  public static Vault loadVault(Context c, byte[] vKey, boolean decoy) {
+  private static Vault readVaultFile(File f, byte[] vKey, boolean decoy) throws IOException {
+    if (!f.exists() || !f.isFile()) throw new IOException(tr("File vault non trovato","Vault file not found"));
+    byte[] enc;
+    try (FileInputStream fis = new FileInputStream(f); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+      byte[] buf = new byte[8192]; int n;
+      while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
+      enc = baos.toByteArray();
+    }
+    if (enc.length <= 28) throw new IOException(tr("File vault corrotto o troncato","Vault file corrupted or truncated"));
+    byte[] dec;
+    try { dec = BustaCrypto.decryptBlob(enc, vKey); }
+    catch (Exception ex) { throw new IOException(tr("Decifratura vault fallita","Vault decryption failed"), ex); }
     Vault v = new Vault();
-    String fname = decoy ? DECOY_VAULT : VAULT;
-    File f = new File(c.getFilesDir(), fname);
-    if (vKey == null || !f.exists()) return v;
-    try (FileInputStream fis = new FileInputStream(f)) {
-      byte[] enc = new byte[(int) f.length()];
-      int n = fis.read(enc);
-      if (n <= 12) return v;
-      byte[] dec = BustaCrypto.decryptBlob(enc, vKey);
-      JSONObject root;
-      try { root = new JSONObject(new String(dec, StandardCharsets.UTF_8)); } finally { BustaCrypto.wipe(dec); }
+    try {
+      JSONObject root = new JSONObject(new String(dec, StandardCharsets.UTF_8));
       v.pass = root.optString("pass", "");
       v.activeKeyName = root.optString("activeKey", "Principale");
       v.blindRelay = root.optBoolean("blindRelay", !decoy);
@@ -334,44 +393,85 @@ public class BustaStore {
           v.entries.add(e);
         }
       }
-      if (purgeExpired(v) > 0) saveVault(c, v, vKey, decoy);
-    } catch (Exception ignored) {}
+      JSONArray earr = root.optJSONArray("expIds");
+      if (earr != null) {
+        long nowMs = System.currentTimeMillis();
+        for (int i = 0; i < earr.length(); i++) {
+          JSONObject eo = earr.getJSONObject(i);
+          String eid = eo.optString("i", ""); long eu = eo.optLong("u", 0L);
+          if (!eid.isEmpty() && eu > nowMs) v.recordExpiredId(eid, eu, nowMs);
+        }
+      }
+    } catch (Exception ex) {
+      throw new IOException(tr("Contenuto vault corrotto","Corrupted vault payload"), ex);
+    } finally { BustaCrypto.wipe(dec); }
     return v;
   }
-  public static void saveVault(Context c, Vault v, byte[] vKey, boolean decoy) {
-    if (vKey == null) return;
+  public static Vault loadVault(Context c, byte[] vKey, boolean decoy) throws IOException {
+    if (vKey == null) throw new IOException(tr("Chiave vault assente","Vault key missing"));
     String fname = decoy ? DECOY_VAULT : VAULT;
-    try {
-      v.getActivePass();
-      JSONObject root = new JSONObject();
-      root.put("pass", v.pass);
-      root.put("activeKey", v.activeKeyName);
-      root.put("blindRelay", v.blindRelay);
-      root.put("obf", v.obfuscatePackets);
-      root.put("ttlHours", v.defaultTtlHours);
-      root.put("localExp", v.localExpireHours);
-      JSONArray karr = new JSONArray();
-      for (KeyProfile k : v.keys) {
-        JSONObject ko = new JSONObject(); ko.put("n", k.name); ko.put("p", k.pass); karr.put(ko);
+    File f = new File(c.getFilesDir(), fname);
+    File stg = new File(c.getFilesDir(), fname + ".stage");
+    Vault v = null;
+    synchronized (IO_LOCK) {
+      if (stg.exists() && stg.isFile()) {
+        try { v = readVaultFile(stg, vKey, decoy); replaceFileAtomic(stg, f); } catch (Exception ignored) { v = null; }
       }
-      root.put("keys", karr);
-      JSONArray arr = new JSONArray();
-      for (Entry e : v.entries) {
-        JSONObject o = new JSONObject();
-        o.put("id", e.id); o.put("text", e.text); o.put("hex", e.hex);
-        o.put("ch", e.channel); o.put("st", e.status); o.put("t", e.time);
-        o.put("rm", e.room); o.put("in", e.incoming); o.put("b", e.bytes);
-        o.put("ts", e.createdMs); o.put("ttl", e.ttlHours);
-        arr.put(o);
-      }
-      root.put("entries", arr);
-      byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
+      if (v == null) v = readVaultFile(f, vKey, decoy);
+      if (purgeExpired(v) > 0) { try { saveVaultToFile(v, vKey, f); } catch (IOException ignored) {} }
+    }
+    return v;
+  }
+  private static void replaceFileAtomic(File src, File dst) throws IOException {
+    try { Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
+    catch (AtomicMoveNotSupportedException am) { Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING); }
+    catch (IOException ex) {
+      if (!src.renameTo(dst)) { if (src.isFile()) src.delete(); throw new IOException(tr("Sostituzione file vault fallita","Vault file replacement failed"), ex); }
+    }
+  }
+  private static void saveVaultToFile(Vault v, byte[] vKey, File target) throws IOException {
+    if (vKey == null) throw new IOException(tr("Chiave vault assente","Vault key missing"));
+    synchronized (IO_LOCK) {
       byte[] enc;
-      try { enc = BustaCrypto.encryptBlob(plain, vKey); } finally { BustaCrypto.wipe(plain); }
-      File tmp = new File(c.getFilesDir(), fname + ".tmp");
-      try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(enc); fos.flush(); }
-      tmp.renameTo(new File(c.getFilesDir(), fname));
-    } catch (Exception ignored) {}
+      try {
+        v.getActivePass();
+        v.pruneExpiredIds(System.currentTimeMillis());
+        JSONObject root = new JSONObject();
+        root.put("pass", v.pass); root.put("activeKey", v.activeKeyName);
+        root.put("blindRelay", v.blindRelay); root.put("obf", v.obfuscatePackets);
+        root.put("ttlHours", v.defaultTtlHours); root.put("localExp", v.localExpireHours);
+        JSONArray karr = new JSONArray();
+        for (KeyProfile k : v.keys) { JSONObject ko = new JSONObject(); ko.put("n", k.name); ko.put("p", k.pass); karr.put(ko); }
+        root.put("keys", karr);
+        JSONArray arr = new JSONArray();
+        for (Entry e : v.entries) {
+          JSONObject o = new JSONObject();
+          o.put("id", e.id); o.put("text", e.text); o.put("hex", e.hex);
+          o.put("ch", e.channel); o.put("st", e.status); o.put("t", e.time);
+          o.put("rm", e.room); o.put("in", e.incoming); o.put("b", e.bytes);
+          o.put("ts", e.createdMs); o.put("ttl", e.ttlHours);
+          arr.put(o);
+        }
+        root.put("entries", arr);
+        JSONArray earr = new JSONArray();
+        for (Map.Entry<String, Long> me : v.expiredIds.entrySet()) { JSONObject eo = new JSONObject(); eo.put("i", me.getKey()); eo.put("u", me.getValue()); earr.put(eo); }
+        root.put("expIds", earr);
+        byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
+        try { enc = BustaCrypto.encryptBlob(plain, vKey); } finally { BustaCrypto.wipe(plain); }
+      } catch (Exception ex) { throw new IOException(tr("Serializzazione vault fallita","Vault serialization failed"), ex); }
+      File dir = target.getParentFile();
+      if (dir != null && !dir.exists()) dir.mkdirs();
+      File tmp = new File(dir, target.getName() + ".tmp");
+      if (tmp.isDirectory()) throw new IOException(tr("File temporaneo bloccato da una cartella","Temp file blocked by directory"));
+      try (FileOutputStream fos = new FileOutputStream(tmp)) {
+        fos.write(enc); fos.flush();
+        try { fos.getFD().sync(); } catch (Exception ignored) {}
+      } catch (IOException ex) { if (tmp.isFile()) tmp.delete(); throw ex; }
+      replaceFileAtomic(tmp, target);
+    }
+  }
+  public static void saveVault(Context c, Vault v, byte[] vKey, boolean decoy) throws IOException {
+    saveVaultToFile(v, vKey, new File(c.getFilesDir(), decoy ? DECOY_VAULT : VAULT));
   }
   private static void shred(File f) {
     if (f == null || !f.exists()) return;

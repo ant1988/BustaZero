@@ -5,7 +5,8 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 public class MuloTransport {
   public interface Listener {
     void onMuloStatus(String s);
@@ -21,12 +22,18 @@ public class MuloTransport {
   private final String nodeId = BustaCrypto.toHex(nodeIdBytes);
   private final ConcurrentHashMap<String, Long> peers = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Long> lastSync = new ConcurrentHashMap<>();
+  private final AtomicInteger muloSession = new AtomicInteger(0), apkSession = new AtomicInteger(0);
+  private final Set<Socket> activeMuloSockets = Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
+  private final Set<Socket> activeApkSockets = Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
   private volatile boolean running = false, apkRunning = false;
-  private ServerSocket tcpSrv, apkSrv;
-  private DatagramSocket udpSock;
+  private volatile ServerSocket tcpSrv, apkSrv;
+  private volatile DatagramSocket udpSock;
+  private volatile ExecutorService muloExec, apkExec;
   public boolean isRunning() { return running; }
   public boolean isApkRunning() { return apkRunning; }
   public void stopAll() { stopMulo(); stopApkServer(); }
+  private static void closeQuiet(Closeable c) { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+  private static void closeAllSockets(Set<Socket> set) { for (Socket s : new ArrayList<>(set)) closeQuiet(s); set.clear(); }
   private byte[] buildOpaqueBeacon() throws Exception {
     byte[] r = BustaCrypto.randomBytes(8);
     MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -77,87 +84,110 @@ public class MuloTransport {
     } catch (Exception ignored) {}
     return fallback;
   }
-  public void startMulo(final Listener cb) {
+  public synchronized void startMulo(final Listener cb) {
     if (running) return;
     running = true; peers.clear(); lastSync.clear();
+    final int sid = muloSession.incrementAndGet();
+    final ExecutorService ex = new ThreadPoolExecutor(2, 8, 10L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(16));
+    muloExec = ex;
     cb.onMuloStatus(BustaStore.tr("Mulo attivo (beacon opaco) · IP ","Mulo active (opaque beacon) · IP ") + getLocalIp() + " · ID " + nodeId);
-    new Thread(() -> runTcpServer(cb)).start();
-    new Thread(() -> runUdpListener(cb)).start();
-    new Thread(() -> runUdpBeacon(cb)).start();
+    new Thread(() -> runTcpServer(cb, sid, ex)).start();
+    new Thread(() -> runUdpListener(cb, sid, ex)).start();
+    new Thread(() -> runUdpBeacon(cb, sid)).start();
   }
-  public void stopMulo() {
+  public synchronized void stopMulo() {
     running = false;
-    try { if (tcpSrv != null) tcpSrv.close(); } catch (Exception ignored) {}
-    try { if (udpSock != null) udpSock.close(); } catch (Exception ignored) {}
-    peers.clear();
+    muloSession.incrementAndGet();
+    closeQuiet(tcpSrv); tcpSrv = null;
+    closeQuiet(udpSock); udpSock = null;
+    closeAllSockets(activeMuloSockets);
+    if (muloExec != null) { muloExec.shutdownNow(); muloExec = null; }
+    peers.clear(); lastSync.clear();
   }
-  private void runTcpServer(Listener cb) {
+  private boolean activeMulo(int sid) { return running && muloSession.get() == sid; }
+  private void runTcpServer(Listener cb, int sid, ExecutorService ex) {
+    ServerSocket srv = null;
     try {
-      tcpSrv = new ServerSocket(); tcpSrv.setReuseAddress(true); tcpSrv.bind(new InetSocketAddress(TCP_PORT));
-      while (running) {
-        final Socket s = tcpSrv.accept();
-        new Thread(() -> handleTcp(s, cb)).start();
+      srv = new ServerSocket(); srv.setReuseAddress(true); srv.bind(new InetSocketAddress(TCP_PORT));
+      synchronized (this) { if (!activeMulo(sid)) { closeQuiet(srv); return; } tcpSrv = srv; }
+      while (activeMulo(sid)) {
+        final Socket s = srv.accept();
+        if (!activeMulo(sid)) { closeQuiet(s); break; }
+        try { ex.execute(() -> handleTcp(s, cb, sid)); }
+        catch (RejectedExecutionException re) { closeQuiet(s); }
       }
-    } catch (Exception e) { if (running) cb.onMuloStatus("TCP err: " + e.getMessage()); }
+    } catch (Exception e) { if (activeMulo(sid)) cb.onMuloStatus("TCP err: " + e.getMessage()); }
+    finally { closeQuiet(srv); }
   }
-  private void handleTcp(Socket s, Listener cb) {
+  private void handleTcp(Socket s, Listener cb, int sid) {
+    activeMuloSockets.add(s);
+    if (!activeMulo(sid)) { activeMuloSockets.remove(s); closeQuiet(s); return; }
     try {
       s.setSoTimeout(6000);
       String ip = s.getInetAddress().getHostAddress();
       DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
       DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
-      while (true) {
+      while (activeMulo(sid)) {
         int len = in.readUnsignedShort();
-        if (len == 0) break;
-        if (len < 34 || len > 250) break;
+        if (len == 0 || len < 34 || len > 250) break;
         byte[] pkt = new byte[len]; in.readFully(pkt);
+        if (!activeMulo(sid)) return;
         cb.onPacketReceived(pkt, ip);
       }
-      for (byte[] p : cb.getLocalPackets()) { out.writeShort(p.length); out.write(p); }
+      if (!activeMulo(sid)) return;
+      for (byte[] p : cb.getLocalPackets()) { if (!activeMulo(sid)) return; out.writeShort(p.length); out.write(p); }
       out.writeShort(0); out.flush();
-    } catch (Exception ignored) {} finally { try { s.close(); } catch (Exception ignored) {} }
+    } catch (Exception ignored) {} finally { activeMuloSockets.remove(s); closeQuiet(s); }
   }
-  private void syncWithPeer(String ip, Listener cb) {
-    try (Socket s = new Socket()) {
+  private void syncWithPeer(String ip, Listener cb, int sid) {
+    if (!activeMulo(sid)) return;
+    Socket s = new Socket();
+    activeMuloSockets.add(s);
+    if (!activeMulo(sid)) { activeMuloSockets.remove(s); closeQuiet(s); return; }
+    try {
       s.connect(new InetSocketAddress(ip, TCP_PORT), 3000);
       s.setSoTimeout(6000);
       DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
       DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
-      for (byte[] p : cb.getLocalPackets()) { out.writeShort(p.length); out.write(p); }
+      for (byte[] p : cb.getLocalPackets()) { if (!activeMulo(sid)) return; out.writeShort(p.length); out.write(p); }
       out.writeShort(0); out.flush();
-      while (true) {
+      while (activeMulo(sid)) {
         int len = in.readUnsignedShort();
-        if (len == 0) break;
-        if (len < 34 || len > 250) break;
+        if (len == 0 || len < 34 || len > 250) break;
         byte[] pkt = new byte[len]; in.readFully(pkt);
+        if (!activeMulo(sid)) return;
         cb.onPacketReceived(pkt, ip);
       }
-    } catch (Exception ignored) {}
+    } catch (Exception ignored) {} finally { activeMuloSockets.remove(s); closeQuiet(s); }
   }
-  private void runUdpListener(Listener cb) {
+  private void runUdpListener(Listener cb, int sid, ExecutorService ex) {
+    DatagramSocket us = null;
     try {
-      udpSock = new DatagramSocket(null); udpSock.setReuseAddress(true); udpSock.setBroadcast(true);
-      udpSock.bind(new InetSocketAddress(UDP_PORT));
+      us = new DatagramSocket(null); us.setReuseAddress(true); us.setBroadcast(true);
+      us.bind(new InetSocketAddress(UDP_PORT));
+      synchronized (this) { if (!activeMulo(sid)) { closeQuiet(us); return; } udpSock = us; }
       byte[] buf = new byte[128];
-      while (running) {
+      while (activeMulo(sid)) {
         DatagramPacket dp = new DatagramPacket(buf, buf.length);
-        udpSock.receive(dp);
+        us.receive(dp);
+        if (!activeMulo(sid)) break;
         String rid = parseBeacon(dp.getData(), dp.getLength());
         if (rid == null || nodeId.equals(rid)) continue;
         String ip = dp.getAddress().getHostAddress();
         long now = System.currentTimeMillis();
         peers.put(ip, now);
-        cb.onPeerUpdate(peers.size(), "Peer: " + peers.keySet());
+        if (activeMulo(sid)) cb.onPeerUpdate(peers.size(), "Peer: " + peers.keySet());
         Long prev = lastSync.get(ip);
         if (prev == null || now - prev > 8000) {
           lastSync.put(ip, now);
-          new Thread(() -> syncWithPeer(ip, cb)).start();
+          try { ex.execute(() -> syncWithPeer(ip, cb, sid)); } catch (RejectedExecutionException ignored) {}
         }
       }
-    } catch (Exception e) { if (running) cb.onMuloStatus("UDP err: " + e.getMessage()); }
+    } catch (Exception e) { if (activeMulo(sid)) cb.onMuloStatus("UDP err: " + e.getMessage()); }
+    finally { closeQuiet(us); }
   }
-  private void runUdpBeacon(Listener cb) {
-    while (running) {
+  private void runUdpBeacon(Listener cb, int sid) {
+    while (activeMulo(sid)) {
       try (DatagramSocket ds = new DatagramSocket()) {
         byte[] payload = buildOpaqueBeacon();
         ds.setBroadcast(true);
@@ -169,41 +199,57 @@ public class MuloTransport {
           if (!ni.isUp() || ni.isLoopback()) continue;
           for (InterfaceAddress ia : ni.getInterfaceAddresses()) if (ia.getBroadcast() != null) targets.add(ia.getBroadcast());
         }
-        for (InetAddress t : targets) { try { ds.send(new DatagramPacket(payload, payload.length, t, UDP_PORT)); } catch (Exception ignored) {} }
+        for (InetAddress t : targets) { if (!activeMulo(sid)) break; try { ds.send(new DatagramPacket(payload, payload.length, t, UDP_PORT)); } catch (Exception ignored) {} }
       } catch (Exception ignored) {}
       long now = System.currentTimeMillis();
       boolean chg = peers.entrySet().removeIf(e -> now - e.getValue() > 15000);
-      if (chg) cb.onPeerUpdate(peers.size(), peers.isEmpty() ? BustaStore.tr("Nessun peer vicino","No nearby peers") : "Peer: " + peers.keySet());
+      if (chg && activeMulo(sid)) cb.onPeerUpdate(peers.size(), peers.isEmpty() ? BustaStore.tr("Nessun peer vicino","No nearby peers") : "Peer: " + peers.keySet());
       try { Thread.sleep(3000); } catch (InterruptedException ignored) { break; }
     }
   }
-  public String startApkServer(final Context ctx, final Listener cb) {
+  private boolean activeApk(int sid) { return apkRunning && apkSession.get() == sid; }
+  public synchronized String startApkServer(final Context ctx, final Listener cb) {
     String url = "http://" + getLocalIp() + ":" + HTTP_PORT + "/app-update.apk";
     if (apkRunning) return url;
     apkRunning = true;
+    final int sid = apkSession.incrementAndGet();
+    final ExecutorService ex = new ThreadPoolExecutor(1, 4, 10L, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(8));
+    apkExec = ex;
     new Thread(() -> {
+      ServerSocket srv = null;
       try {
         File apk = new File(ctx.getApplicationInfo().sourceDir);
-        apkSrv = new ServerSocket(); apkSrv.setReuseAddress(true); apkSrv.bind(new InetSocketAddress(HTTP_PORT));
-        while (apkRunning) {
-          final Socket s = apkSrv.accept();
-          new Thread(() -> {
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream())); OutputStream out = s.getOutputStream(); FileInputStream fis = new FileInputStream(apk)) {
-              br.readLine();
-              String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"app-update.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
-              out.write(hdr.getBytes(StandardCharsets.US_ASCII));
-              byte[] buf = new byte[8192]; int n;
-              while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
-              out.flush();
-            } catch (Exception ignored) {} finally { try { s.close(); } catch (Exception ignored) {} }
-          }).start();
+        srv = new ServerSocket(); srv.setReuseAddress(true); srv.bind(new InetSocketAddress(HTTP_PORT));
+        synchronized (this) { if (!activeApk(sid)) { closeQuiet(srv); return; } apkSrv = srv; }
+        while (activeApk(sid)) {
+          final Socket s = srv.accept();
+          if (!activeApk(sid)) { closeQuiet(s); break; }
+          try {
+            ex.execute(() -> {
+              activeApkSockets.add(s);
+              if (!activeApk(sid)) { activeApkSockets.remove(s); closeQuiet(s); return; }
+              try (BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream())); OutputStream out = s.getOutputStream(); FileInputStream fis = new FileInputStream(apk)) {
+                s.setSoTimeout(8000);
+                br.readLine();
+                String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"app-update.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
+                out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                byte[] buf = new byte[8192]; int n;
+                while (activeApk(sid) && (n = fis.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
+              } catch (Exception ignored) {} finally { activeApkSockets.remove(s); closeQuiet(s); }
+            });
+          } catch (RejectedExecutionException re) { closeQuiet(s); }
         }
-      } catch (Exception e) { if (apkRunning) cb.onMuloStatus("APK server err: " + e.getMessage()); }
+      } catch (Exception e) { if (activeApk(sid)) cb.onMuloStatus("APK server err: " + e.getMessage()); }
+      finally { closeQuiet(srv); }
     }).start();
     return url;
   }
-  public void stopApkServer() {
+  public synchronized void stopApkServer() {
     apkRunning = false;
-    try { if (apkSrv != null) apkSrv.close(); } catch (Exception ignored) {}
+    apkSession.incrementAndGet();
+    closeQuiet(apkSrv); apkSrv = null;
+    closeAllSockets(activeApkSockets);
+    if (apkExec != null) { apkExec.shutdownNow(); apkExec = null; }
   }
 }
