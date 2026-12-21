@@ -47,7 +47,7 @@ public class BtTransport {
     listening = true;
     new Thread(() -> {
       try {
-        srvSock = ad.listenUsingRfcommWithServiceRecord("BustaZero", BZ_UUID);
+        srvSock = ad.listenUsingRfcommWithServiceRecord("SerialPortService", BZ_UUID);
         cb.onBtStatus("BT RFCOMM in ascolto (" + ad.getName() + ")...");
         while (listening) {
           final BluetoothSocket s = srvSock.accept();

@@ -18,10 +18,14 @@ public class BustaCrypto {
   public static final int HEADER_LEN = 18;
   public static final int TAG_LEN = 16;
   public static final int MAX_PLAIN = MAX_BYTES - HEADER_LEN - TAG_LEN;
+  public static final int MAX_PLAIN_OBF = 202;
   private static final byte[] KDF_SALT = "BZ2-GROUP-KDF-V1".getBytes(StandardCharsets.UTF_8);
+  private static final byte[] OBF_TAG = "BZ-OBF-V1".getBytes(StandardCharsets.UTF_8);
+  private static final byte[] OBF_CHK = "BZ-OBF-CHK".getBytes(StandardCharsets.UTF_8);
   private static final SecureRandom SR = new SecureRandom();
   private static final Map<String, SecretKeySpec> KEY_CACHE = new HashMap<>();
   public static byte[] randomBytes(int n) { byte[] b = new byte[n]; SR.nextBytes(b); return b; }
+  public static void wipe(byte[] b) { if (b != null) Arrays.fill(b, (byte) 0); }
   public static String genPassphrase() {
     String alp = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     StringBuilder sb = new StringBuilder();
@@ -33,7 +37,12 @@ public class BustaCrypto {
     try { return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded(); }
     finally { spec.clearPassword(); }
   }
-  public static String hashPin(String pin, byte[] salt) throws Exception { return toHex(pbkdf2(pin, salt, 25000)); }
+  public static byte[] deriveKey(String secret, byte[] salt, int iter) throws Exception { return pbkdf2(secret, salt, iter); }
+  public static String hashPin(String pin, byte[] salt, int iter) throws Exception {
+    byte[] h = pbkdf2(pin, salt, iter);
+    try { return toHex(h); } finally { wipe(h); }
+  }
+  public static String hashPin(String pin, byte[] salt) throws Exception { return hashPin(pin, salt, 25000); }
   public static boolean eqHex(String a, String b) {
     if (a == null || b == null || a.length() != b.length()) return false;
     return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
@@ -42,11 +51,71 @@ public class BustaCrypto {
     SecretKeySpec k = KEY_CACHE.get(pass);
     if (k != null) return k;
     if (KEY_CACHE.size() >= 32) KEY_CACHE.clear();
-    k = new SecretKeySpec(pbkdf2(pass, KDF_SALT, 25000), "AES");
+    byte[] dk = pbkdf2(pass, KDF_SALT, 25000);
+    try { k = new SecretKeySpec(dk, "AES"); } finally { wipe(dk); }
     KEY_CACHE.put(pass, k);
     return k;
   }
   public static synchronized void clearCache() { KEY_CACHE.clear(); }
+  private static byte[] obfStream(byte[] nonce, int len) throws Exception {
+    byte[] out = new byte[len];
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    int pos = 0, ctr = 0;
+    while (pos < len) {
+      md.reset(); md.update(nonce); md.update(OBF_TAG); md.update((byte) (ctr++));
+      byte[] d = md.digest();
+      int cp = Math.min(d.length, len - pos);
+      System.arraycopy(d, 0, out, pos, cp); pos += cp;
+    }
+    return out;
+  }
+  private static byte[] obfCheck(byte[] nonce, byte[] inner, int checkLen) throws Exception {
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    md.update(OBF_CHK); md.update(nonce); md.update(inner, 0, checkLen);
+    return Arrays.copyOf(md.digest(), 4);
+  }
+  public static byte[] obfuscatePacket(byte[] pkt) {
+    if (pkt == null || pkt.length < 34 || pkt.length > 236) return pkt;
+    try {
+      int target = (pkt.length <= 114) ? 128 : 250;
+      int inLen = target - 8;
+      byte[] nonce = randomBytes(8);
+      byte[] inner = new byte[inLen];
+      inner[0] = 0x5A; inner[1] = (byte) pkt.length;
+      System.arraycopy(pkt, 0, inner, 2, pkt.length);
+      int padLen = inLen - 4 - (2 + pkt.length);
+      if (padLen > 0) System.arraycopy(randomBytes(padLen), 0, inner, 2 + pkt.length, padLen);
+      byte[] chk = obfCheck(nonce, inner, 2 + pkt.length);
+      System.arraycopy(chk, 0, inner, inLen - 4, 4);
+      byte[] ks = obfStream(nonce, inLen);
+      byte[] out = new byte[target];
+      System.arraycopy(nonce, 0, out, 0, 8);
+      for (int i = 0; i < inLen; i++) out[8 + i] = (byte) (inner[i] ^ ks[i]);
+      wipe(inner); wipe(ks);
+      return out;
+    } catch (Exception e) { return pkt; }
+  }
+  public static byte[] deobfuscatePacket(byte[] wire) {
+    if (wire == null || (wire.length != 128 && wire.length != 250)) return wire;
+    try {
+      byte[] nonce = Arrays.copyOfRange(wire, 0, 8);
+      int inLen = wire.length - 8;
+      byte[] ks = obfStream(nonce, inLen);
+      byte[] inner = new byte[inLen];
+      for (int i = 0; i < inLen; i++) inner[i] = (byte) (wire[8 + i] ^ ks[i]);
+      wipe(ks);
+      if (inner[0] != 0x5A) { wipe(inner); return wire; }
+      int rLen = inner[1] & 0xFF;
+      if (rLen < 34 || rLen > inLen - 6) { wipe(inner); return wire; }
+      byte[] chk = obfCheck(nonce, inner, 2 + rLen);
+      for (int i = 0; i < 4; i++) if (inner[inLen - 4 + i] != chk[i]) { wipe(inner); return wire; }
+      int m = inner[2] & 0xFF;
+      if (m != 0xB0 && m != 0xB1 && m != 0xB2) { wipe(inner); return wire; }
+      byte[] res = Arrays.copyOfRange(inner, 2, 2 + rLen);
+      wipe(inner);
+      return res;
+    } catch (Exception e) { return wire; }
+  }
   private static byte[] deflateRaw(byte[] in) {
     Deflater d = new Deflater(Deflater.BEST_COMPRESSION, true);
     d.setInput(in); d.finish();
@@ -79,7 +148,8 @@ public class BustaCrypto {
     byte[] comp = deflateRaw(raw);
     return Math.min(raw.length, comp.length);
   }
-  public static byte[] pack(String msg, String pass, int ttl) throws Exception {
+  public static byte[] pack(String msg, String pass, int ttl) throws Exception { return pack(msg, pass, ttl, false); }
+  public static byte[] pack(String msg, String pass, int ttl, boolean obfuscate) throws Exception {
     byte[] raw = msg.getBytes(StandardCharsets.UTF_8);
     byte magic = (byte) 0xB0;
     byte[] plain = raw;
@@ -87,7 +157,8 @@ public class BustaCrypto {
       byte[] comp = deflateRaw(raw);
       if (comp.length < raw.length) { plain = comp; magic = (byte) 0xB1; }
     }
-    if (plain.length > MAX_PLAIN) throw new IllegalArgumentException("Troppo lungo: " + plain.length + "/" + MAX_PLAIN + "B");
+    int maxP = obfuscate ? MAX_PLAIN_OBF : MAX_PLAIN;
+    if (plain.length > maxP) throw new IllegalArgumentException("Troppo lungo: " + plain.length + "/" + maxP + "B");
     byte[] id = randomBytes(4), iv = randomBytes(12);
     byte[] aad = new byte[]{magic, (byte)(ttl & 0xFF), id[0], id[1], id[2], id[3]};
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -96,7 +167,7 @@ public class BustaCrypto {
     byte[] ct = c.doFinal(plain);
     byte[] out = new byte[HEADER_LEN + ct.length];
     System.arraycopy(aad, 0, out, 0, 6); System.arraycopy(iv, 0, out, 6, 12); System.arraycopy(ct, 0, out, 18, ct.length);
-    return out;
+    return obfuscate ? obfuscatePacket(out) : out;
   }
   public static String unpack(byte[] pkt, String pass) throws Exception {
     if (pkt == null || pkt.length < HEADER_LEN + TAG_LEN || pkt.length > MAX_BYTES) throw new IllegalArgumentException("Lunghezza busta non valida");

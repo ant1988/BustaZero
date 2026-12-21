@@ -3,6 +3,7 @@ import android.content.Context;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 public class MuloTransport {
@@ -15,7 +16,9 @@ public class MuloTransport {
   public static final int UDP_PORT = 45888;
   public static final int TCP_PORT = 45889;
   public static final int HTTP_PORT = 8088;
-  private final String nodeId = BustaCrypto.toHex(BustaCrypto.randomBytes(4));
+  private static final byte[] BCN_TAG = "BZ-MULO-V2".getBytes(StandardCharsets.UTF_8);
+  private final byte[] nodeIdBytes = BustaCrypto.randomBytes(4);
+  private final String nodeId = BustaCrypto.toHex(nodeIdBytes);
   private final ConcurrentHashMap<String, Long> peers = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Long> lastSync = new ConcurrentHashMap<>();
   private volatile boolean running = false, apkRunning = false;
@@ -24,6 +27,35 @@ public class MuloTransport {
   public boolean isRunning() { return running; }
   public boolean isApkRunning() { return apkRunning; }
   public void stopAll() { stopMulo(); stopApkServer(); }
+  private byte[] buildOpaqueBeacon() throws Exception {
+    byte[] r = BustaCrypto.randomBytes(8);
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    md.update(r); md.update(BCN_TAG);
+    byte[] h = md.digest();
+    byte[] out = new byte[16];
+    System.arraycopy(r, 0, out, 0, 8);
+    for (int i = 0; i < 4; i++) out[8 + i] = (byte) (nodeIdBytes[i] ^ h[i]);
+    System.arraycopy(h, 4, out, 12, 4);
+    return out;
+  }
+  private String parseBeacon(byte[] data, int len) {
+    if (len == 16) {
+      try {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        md.update(data, 0, 8); md.update(BCN_TAG);
+        byte[] h = md.digest();
+        boolean ok = true;
+        for (int i = 0; i < 4; i++) if (data[12 + i] != h[4 + i]) { ok = false; break; }
+        if (ok) {
+          byte[] rid = new byte[4];
+          for (int i = 0; i < 4; i++) rid[i] = (byte) (data[8 + i] ^ h[i]);
+          return BustaCrypto.toHex(rid);
+        }
+      } catch (Exception ignored) {}
+    }
+    String msg = new String(data, 0, len, StandardCharsets.UTF_8).trim();
+    return msg.startsWith("BZ2:") ? msg.substring(4) : null;
+  }
   public static String getLocalIp() {
     String fallback = "127.0.0.1";
     try {
@@ -48,7 +80,7 @@ public class MuloTransport {
   public void startMulo(final Listener cb) {
     if (running) return;
     running = true; peers.clear(); lastSync.clear();
-    cb.onMuloStatus("Mulo attivo · IP " + getLocalIp() + " · ID " + nodeId);
+    cb.onMuloStatus("Mulo attivo (beacon opaco) · IP " + getLocalIp() + " · ID " + nodeId);
     new Thread(() -> runTcpServer(cb)).start();
     new Thread(() -> runUdpListener(cb)).start();
     new Thread(() -> runUdpBeacon(cb)).start();
@@ -110,10 +142,8 @@ public class MuloTransport {
       while (running) {
         DatagramPacket dp = new DatagramPacket(buf, buf.length);
         udpSock.receive(dp);
-        String msg = new String(dp.getData(), 0, dp.getLength(), StandardCharsets.UTF_8).trim();
-        if (!msg.startsWith("BZ2:")) continue;
-        String rid = msg.substring(4);
-        if (nodeId.equals(rid)) continue;
+        String rid = parseBeacon(dp.getData(), dp.getLength());
+        if (rid == null || nodeId.equals(rid)) continue;
         String ip = dp.getAddress().getHostAddress();
         long now = System.currentTimeMillis();
         peers.put(ip, now);
@@ -127,9 +157,9 @@ public class MuloTransport {
     } catch (Exception e) { if (running) cb.onMuloStatus("UDP err: " + e.getMessage()); }
   }
   private void runUdpBeacon(Listener cb) {
-    byte[] payload = ("BZ2:" + nodeId).getBytes(StandardCharsets.UTF_8);
     while (running) {
       try (DatagramSocket ds = new DatagramSocket()) {
+        byte[] payload = buildOpaqueBeacon();
         ds.setBroadcast(true);
         Set<InetAddress> targets = new HashSet<>();
         targets.add(InetAddress.getByName("255.255.255.255"));
@@ -148,7 +178,7 @@ public class MuloTransport {
     }
   }
   public String startApkServer(final Context ctx, final Listener cb) {
-    String url = "http://" + getLocalIp() + ":" + HTTP_PORT + "/BustaZero-v0.4.apk";
+    String url = "http://" + getLocalIp() + ":" + HTTP_PORT + "/app-update.apk";
     if (apkRunning) return url;
     apkRunning = true;
     new Thread(() -> {
@@ -160,7 +190,7 @@ public class MuloTransport {
           new Thread(() -> {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream())); OutputStream out = s.getOutputStream(); FileInputStream fis = new FileInputStream(apk)) {
               br.readLine();
-              String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"BustaZero-v0.4.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
+              String hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"app-update.apk\"\r\nContent-Length: " + apk.length() + "\r\nConnection: close\r\n\r\n";
               out.write(hdr.getBytes(StandardCharsets.US_ASCII));
               byte[] buf = new byte[8192]; int n;
               while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
