@@ -29,7 +29,7 @@ public class BustaStore {
   }
   public static class Vault {
     public String pass = "", activeKeyName = "Principale";
-    public boolean blindRelay = true;
+    public boolean blindRelay = true, obfuscatePackets = true;
     public int defaultTtlHours = 8, localExpireHours = 0;
     public List<KeyProfile> keys = new ArrayList<>();
     public List<Entry> entries = new ArrayList<>();
@@ -299,6 +299,7 @@ public class BustaStore {
       v.pass = root.optString("pass", "");
       v.activeKeyName = root.optString("activeKey", "Principale");
       v.blindRelay = root.optBoolean("blindRelay", !decoy);
+      v.obfuscatePackets = root.optBoolean("obf", true);
       v.defaultTtlHours = Math.max(1, root.optInt("ttlHours", 8));
       v.localExpireHours = Math.max(0, root.optInt("localExp", 0));
       JSONArray karr = root.optJSONArray("keys");
@@ -337,6 +338,7 @@ public class BustaStore {
       root.put("pass", v.pass);
       root.put("activeKey", v.activeKeyName);
       root.put("blindRelay", v.blindRelay);
+      root.put("obf", v.obfuscatePackets);
       root.put("ttlHours", v.defaultTtlHours);
       root.put("localExp", v.localExpireHours);
       JSONArray karr = new JSONArray();
