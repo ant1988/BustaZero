@@ -10,14 +10,14 @@ RepoType: git
 Repo: https://github.com/ant1988/BustaZero.git
 
 Builds:
-  - versionName: "0.8.1"
-    versionCode: 9
-    commit: v0.8.1
-    output: BustaZero-v0.8.1.apk
+  - versionName: "0.8.2"
+    versionCode: 10
+    commit: v0.8.2
+    output: BustaZero-v0.8.2.apk
     build:
       - ./build.sh
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: "0.8.1"
-CurrentVersionCode: 9
+CurrentVersion: "0.8.2"
+CurrentVersionCode: 10

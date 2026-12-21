@@ -259,7 +259,7 @@ public class MainActivity extends Activity {
       public void afterTextChanged(Editable s) { updateByteCounter(); }
     });
     Button sendBtn = mkBtn(tr("Invia","Send"), 0xFF10B981, 0xFF052E16); sendBtn.setOnClickListener(v -> sendCurrent());
-    modeBtn = mkMiniBtn("AES", 0xFF132620, 0xFF10B981); LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2); mlp.setMargins(0, 0, dp(6), 0); modeBtn.setLayoutParams(mlp); modeBtn.setOnClickListener(v -> { clearMode = !clearMode; updateLangUi(); updateModeUi(); updateByteCounter(); renderHeader(); });
+    modeBtn = mkMiniBtn("AES", 0xFF132620, 0xFF10B981); LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2); mlp.setMargins(0, 0, dp(6), 0); modeBtn.setLayoutParams(mlp); modeBtn.setOnClickListener(v -> { clearMode = !clearMode; updateLangUi(); updateModeUi(); updateByteCounter(); renderHeader(); renderMessages(); Toast.makeText(this, clearMode ? tr("Modalita: OM (In Chiaro)","Mode: OM (Clear-Text)") : tr("Modalita: AES-256 (Cifrato)","Mode: AES-256 (Encrypted)"), Toast.LENGTH_SHORT).show(); });
     composer.addView(modeBtn); composer.addView(msgInput); composer.addView(byteCounter); composer.addView(sendBtn); right.addView(composer);
     main.addView(rail); main.addView(right);
     calcOverlay = buildCalc();
@@ -301,7 +301,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.1 · Primo Avvio","BustaZero v0.8.1 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.2 · Primo Avvio","BustaZero v0.8.2 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText(tr("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro.","PIN-hardened vault (PBKDF2 100k) + Android Keystore TEE. No plaintext keys stored.")); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, tr("Chiave stanza Principale (AES-256)","Main room key (AES-256)"), BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn(tr("Genera Nuova Chiave","Generate New Key"), 0xFF1E293B, 0xFF38BDF8);
@@ -428,7 +428,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.1","Options & Security · BustaZero v0.8.1"));
+      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.2","Options & Security · BustaZero v0.8.2"));
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + BustaStore.tr(" · Opaco:"," · Opaque:") + (obfOn ? "ON" : "OFF") + BustaStore.tr(" · Icona:"," · Icon:") + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
@@ -797,7 +797,7 @@ public class MainActivity extends Activity {
     String actRoom;
     synchronized (vaultLock) { actRoom = vault.getActiveKey().name; for (BustaStore.Entry e : vault.entries) snap.add(e.copy()); }
     if (snap.isEmpty()) {
-      TextView emp = new TextView(this); emp.setText(tr("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM nella stanza [","No envelopes queued. Type below to create an AES-256-GCM envelope in room [") + trRoom(actRoom) + "].");
+      TextView emp = new TextView(this); emp.setText(clearMode ? tr("Nessuna busta in coda. Scrivi sotto per generare un messaggio in chiaro OM (non cifrato).","No envelopes queued. Type below to create an OM clear-text message (unencrypted).") : (tr("Nessuna busta in coda. Scrivi sotto per generare una busta AES-256-GCM nella stanza [","No envelopes queued. Type below to create an AES-256-GCM envelope in room [") + trRoom(actRoom) + "]."));
       emp.setTextColor(0xFF64748B); emp.setTextSize(13); emp.setPadding(dp(8), dp(24), dp(8), dp(8)); msgList.addView(emp); return;
     }
     for (BustaStore.Entry e : snap) {
@@ -847,7 +847,7 @@ public class MainActivity extends Activity {
     boolean defOm = decoyMode ? clearMode : BustaStore.isDefaultClearMode(this);
     Button bDefM = mkBtn(tr("Predefinito avvio: ","Startup default: ") + (defOm ? tr("OM (In Chiaro)","OM (Clear-Text)") : tr("AES-256 (Cifrato)","AES-256 (Encrypted)")), defOm ? 0xFF7C2D12 : 0xFF132620, defOm ? 0xFFFDBA74 : 0xFF10B981);
     LinearLayout.LayoutParams dmlp = new LinearLayout.LayoutParams(-1, -2); dmlp.setMargins(0, dp(6), 0, 0); bDefM.setLayoutParams(dmlp);
-    bDefM.setOnClickListener(v -> { boolean nxt = !(decoyMode ? clearMode : BustaStore.isDefaultClearMode(this)); if (!decoyMode) BustaStore.setDefaultClearMode(this, nxt); clearMode = nxt; updateLangUi(); updateModeUi(); updateByteCounter(); renderHeader(); buildOpz(); Toast.makeText(this, tr("Predefinito avvio: ","Startup default: ") + (nxt ? tr("OM (In Chiaro)","OM (Clear-Text)") : tr("AES-256 (Cifrato)","AES-256 (Encrypted)")), Toast.LENGTH_SHORT).show(); });
+    bDefM.setOnClickListener(v -> { boolean nxt = !(decoyMode ? clearMode : BustaStore.isDefaultClearMode(this)); if (!decoyMode) BustaStore.setDefaultClearMode(this, nxt); clearMode = nxt; updateLangUi(); updateModeUi(); updateByteCounter(); renderHeader(); renderMessages(); buildOpz(); Toast.makeText(this, tr("Predefinito avvio: ","Startup default: ") + (nxt ? tr("OM (In Chiaro)","OM (Clear-Text)") : tr("AES-256 (Cifrato)","AES-256 (Encrypted)")), Toast.LENGTH_SHORT).show(); });
     opzBox.addView(bDefM);
     addSectionTitle(opzBox, tr("Offuscazione & Camuffamento","Obfuscation & Stealth"));
     LinearLayout obfRow = new LinearLayout(this); obfRow.setOrientation(LinearLayout.HORIZONTAL);
