@@ -1,5 +1,24 @@
 # Changelog
 
+## Novita BustaZero v0.5
+
+### 1. Blindaggio Sicurezza & Crittografia
+- Key wrapping hardware del vault: PIN (PBKDF2-SHA256 100k) + Android Keystore TEE (nessuna chiave salvata in chiaro, migrazione automatica da v0.4)
+- Chiave del vault tenuta solo in RAM e azzerata su blocco/chiusura; distruzione crittografica delle chiavi TEE su Panic Wipe
+- Audit Anti-Spia (`SecGuard`) per rilevare servizi di Accessibilita attivi e debugger
+- Scadenza automatica messaggi locali (`1h`/`6h`/`24h`/`7g`), tastiera incognito (no learning/autofill) e backoff anti brute-force sui PIN
+
+### 2. Offuscazione Rete, Pacchetti & Steganografia
+- Pacchetti opachi a taglia fissa (128 B / 250 B) con nonce casuale e keystream SHA-256 (retrocompatibile con v0.2-v0.4)
+- Beacon UDP Mulo binario opaco da 16 byte, servizio Bluetooth neutro (`SerialPortService`) e nome APK neutro
+- Steganografia LSB su PNG: nascondi ed estrai buste in foto o immagini generate via SAF
+
+### 3. Camuffamento Launcher
+- Switch in `OPZ` per cambiare icona e nome nel launcher tra `BustaZero` e `Calcolatrice` tramite `activity-alias`
+
+---
+**SHA-256 (`BustaZero-v0.5.apk`):** `c06f840538eba7ff0a61b54d295895c7166361d998063a75b46cb82a649f09ca`
+
 ## Novita BustaZero v0.4
 
 ### 1. Modem Audio FSK 2.0

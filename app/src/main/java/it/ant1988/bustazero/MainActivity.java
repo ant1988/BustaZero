@@ -395,7 +395,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText("Opzioni & Sicurezza · BustaZero v0.5-dev");
+      title.setText("Opzioni & Sicurezza · BustaZero v0.5");
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + " · Opaco:" + (vault.obfuscatePackets ? "ON" : "OFF") + " · Icona:" + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
