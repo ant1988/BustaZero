@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.8.4 (2026-12-22)
+- Fixed Send button (`Invia`/`Send`) and composer input hint not updating dynamically when toggling IT/EN language at runtime.
+
 ## v0.8.3 (2026-12-21)
 - Fixed infinite recursion in `saveActiveVaultSafe()` when saving vault settings (#9).
 - Preserved committed `.stage` vault files on atomic replacement failure so recovery succeeds on next open, with JVM regression test (#10).

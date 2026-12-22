@@ -109,7 +109,8 @@ public class MainActivity extends Activity {
   private String tr(String it, String en) { return isEn() ? en : it; }
   private String trRoom(String r) { return "Principale".equals(r) ? tr("Principale","Main") : r; }
   private String flipInfo(String s) { if (s == null) return null; String[][] mp = {{"Mulo fermo · 0 peer","Mulo stopped · 0 peers"},{"Mulo attivo (beacon opaco) · IP ","Mulo active (opaque beacon) · IP "},{"Nessun peer vicino","No nearby peers"},{"Mulo attivo (","Mulo active ("},{"BT fermo · usa dispositivi associati","BT stopped · use paired devices"},{"BT fermo (radio spenta)","BT stopped (radio off)"},{"BT fermo (server RFCOMM chiuso)","BT stopped (RFCOMM server closed)"},{"BT RFCOMM in ascolto (","BT RFCOMM listening ("},{"Pronto (RS-FEC + WAV · ","Ready (RS-FEC + WAV · "},{"Lenta 31b","Slow 31b"},{"Ascolto fermo","Listening stopped"},{"In ascolto FSK ","Listening FSK "}}; for (String[] p : mp) s = isEn() ? s.replace(p[0], p[1]) : s.replace(p[1], p[0]); return s; }
-  private void updateLangUi() { if (langBtn != null) langBtn.setText(isEn() ? "EN" : "IT"); if (railBtns != null && railBtns.get("OPZ") != null) railBtns.get("OPZ").setText(isEn() ? "OPT" : "OPZ"); muloInfo = flipInfo(muloInfo); btInfo = flipInfo(btInfo); }
+  private Button sendBtn;
+  private void updateLangUi() { if (langBtn != null) langBtn.setText(isEn() ? "EN" : "IT"); if (sendBtn != null) sendBtn.setText(tr("Invia","Send")); if (railBtns != null && railBtns.get("OPZ") != null) railBtns.get("OPZ").setText(isEn() ? "OPT" : "OPZ"); muloInfo = flipInfo(muloInfo); btInfo = flipInfo(btInfo); updateModeUi(); }
   private void updateModeUi() {
     if (modeBtn != null) {
       modeBtn.setText(clearMode ? "OM" : "AES");
@@ -259,7 +260,7 @@ public class MainActivity extends Activity {
       public void onTextChanged(CharSequence s, int a, int b, int c) {}
       public void afterTextChanged(Editable s) { updateByteCounter(); }
     });
-    Button sendBtn = mkBtn(tr("Invia","Send"), 0xFF10B981, 0xFF052E16); sendBtn.setOnClickListener(v -> sendCurrent());
+    sendBtn = mkBtn(tr("Invia","Send"), 0xFF10B981, 0xFF052E16); sendBtn.setOnClickListener(v -> sendCurrent());
     modeBtn = mkMiniBtn("AES", 0xFF132620, 0xFF10B981); LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2); mlp.setMargins(0, 0, dp(6), 0); modeBtn.setLayoutParams(mlp); modeBtn.setOnClickListener(v -> { clearMode = !clearMode; updateLangUi(); updateModeUi(); updateByteCounter(); renderHeader(); renderMessages(); Toast.makeText(this, clearMode ? tr("Modalita: OM (In Chiaro)","Mode: OM (Clear-Text)") : tr("Modalita: AES-256 (Cifrato)","Mode: AES-256 (Encrypted)"), Toast.LENGTH_SHORT).show(); });
     composer.addView(modeBtn); composer.addView(msgInput); composer.addView(byteCounter); composer.addView(sendBtn); right.addView(composer);
     main.addView(rail); main.addView(right);
@@ -302,7 +303,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.3 · Primo Avvio","BustaZero v0.8.3 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.4 · Primo Avvio","BustaZero v0.8.4 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText(tr("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro.","PIN-hardened vault (PBKDF2 100k) + Android Keystore TEE. No plaintext keys stored.")); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, tr("Chiave stanza Principale (AES-256)","Main room key (AES-256)"), BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn(tr("Genera Nuova Chiave","Generate New Key"), 0xFF1E293B, 0xFF38BDF8);
@@ -429,7 +430,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.3","Options & Security · BustaZero v0.8.3"));
+      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.4","Options & Security · BustaZero v0.8.4"));
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + BustaStore.tr(" · Opaco:"," · Opaque:") + (obfOn ? "ON" : "OFF") + BustaStore.tr(" · Icona:"," · Icon:") + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
