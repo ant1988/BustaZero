@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.8.8 (2026-12-24)
+- Auto-resumed APK installer on return from Android unknown-sources settings and kept verified update APK cached across process restarts.
+
 ## v0.8.7 (2026-12-24)
 - Read app version dynamically from PackageManager in First Setup and Options & Security headers.
 

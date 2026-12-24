@@ -39,12 +39,18 @@ public class AppUpdater {
       return pi.versionName != null ? pi.versionName : "?";
     } catch (Exception e) { return "?"; }
   }
+  @SuppressWarnings("deprecation")
   public static void cleanupCache(Context c) {
     try {
-      File a = new File(c.getCacheDir(), ApkProvider.FILE_NAME);
       File t = new File(c.getCacheDir(), ApkProvider.FILE_NAME + ".tmp");
-      if (a.exists()) a.delete();
       if (t.exists()) t.delete();
+      File a = new File(c.getCacheDir(), ApkProvider.FILE_NAME);
+      if (a.isFile()) {
+        PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(a.getAbsolutePath(), 0);
+        long cur = getCurrentVersionCode(c);
+        long avc = (pi == null) ? -1L : (Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode);
+        if (pi == null || !c.getPackageName().equals(pi.packageName) || avc <= cur) a.delete();
+      }
     } catch (Throwable ignored) {}
   }
   public static ReleaseInfo fetchLatest(boolean en) throws Exception {

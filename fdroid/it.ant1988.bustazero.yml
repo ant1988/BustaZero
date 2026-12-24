@@ -34,8 +34,14 @@ Builds:
     output: BustaZero-v0.8.7.apk
     build:
       - ./build.sh
+  - versionName: "0.8.8"
+    versionCode: 16
+    commit: v0.8.8
+    output: BustaZero-v0.8.8.apk
+    build:
+      - ./build.sh
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: "0.8.7"
-CurrentVersionCode: 15
+CurrentVersion: "0.8.8"
+CurrentVersionCode: 16

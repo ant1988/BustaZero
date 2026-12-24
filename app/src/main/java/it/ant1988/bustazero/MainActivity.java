@@ -37,7 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.util.*;
 public class MainActivity extends Activity {
-  private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203, REQ_ENABLE_BT = 204, REQ_PICK_COVER = 205, REQ_SAVE_STEGO = 206, REQ_OPEN_STEGO = 207;
+  private static final int REQ_PERM_MIC = 101, REQ_PERM_BT = 102, REQ_SAVE_WAV = 201, REQ_OPEN_WAV = 202, REQ_SAVE_PNG = 203, REQ_ENABLE_BT = 204, REQ_PICK_COVER = 205, REQ_SAVE_STEGO = 206, REQ_OPEN_STEGO = 207, REQ_INSTALL_PERM = 208;
   private final AudioFskModem modem = new AudioFskModem();
   private final MuloTransport mulo = new MuloTransport();
   private final BtTransport bt = new BtTransport();
@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
   private LinearLayout headerBox, msgList, composer, opzBox, calcOverlay, setupOverlay;
   private volatile boolean appResumed = false;
   private volatile boolean updateBusy = false;
+  private boolean pendingInstallApk = false;
   private ScrollView chatScroll, opzScroll;
   private EditText msgInput;
   private TextView byteCounter, audioStatus, muloStatus, btStatus, calcDisp;
@@ -292,6 +293,16 @@ public class MainActivity extends Activity {
       boolean purged;
       synchronized (vaultLock) { purged = BustaStore.purgeExpired(vault) > 0; if (purged) { try { saveActiveVault(); } catch (Exception ignored) {} } }
       if (purged) { renderHeader(); renderMessages(); }
+    }
+    if (pendingInstallApk) {
+      pendingInstallApk = false;
+      if (isVaultUnlocked() && new java.io.File(getCacheDir(), ApkProvider.FILE_NAME).isFile()) {
+        if (getPackageManager().canRequestPackageInstalls()) {
+          lockHandler.postDelayed(() -> { if (appResumed && isVaultUnlocked()) launchApkInstaller(); }, 250);
+        } else {
+          Toast.makeText(this, tr("Permesso non attivo: se l'hai abilitato, riapri l'app e ripremi Aggiorna App.","Permission not active: if enabled, reopen app and tap Update App again."), Toast.LENGTH_LONG).show();
+        }
+      }
     }
     resetIdleTimer();
   }
@@ -1056,7 +1067,7 @@ public class MainActivity extends Activity {
   private void launchApkInstaller() {
     try {
       if (!getPackageManager().canRequestPackageInstalls()) {
-        new AlertDialog.Builder(this).setTitle(tr("Permesso installazione","Install permission")).setMessage(tr("Abilita Installa app sconosciute per BustaZero, poi torna indietro e premi di nuovo Aggiorna App.","Enable Install unknown apps for BustaZero, then go back and tap Update App again.")).setPositiveButton(tr("Apri impostazioni","Open settings"), (d, w) -> { suppressNextPauseLock = true; startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }).setNegativeButton(tr("Annulla","Cancel"), null).show();
+        new AlertDialog.Builder(this).setTitle(tr("Permesso installazione","Install permission")).setMessage(tr("Abilita Installa app sconosciute per BustaZero e torna indietro: l'installazione ripartira da sola (se Android/MIUI riavvia l'app, riaprila e premi di nuovo Aggiorna App).","Enable Install unknown apps for BustaZero and go back: installation will resume automatically (if Android/MIUI restarts the app, reopen it and tap Update App again).")).setPositiveButton(tr("Apri impostazioni","Open settings"), (d, w) -> { pendingInstallApk = true; suppressNextPauseLock = true; try { startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())), REQ_INSTALL_PERM); } catch (Exception ex) { pendingInstallApk = false; suppressNextPauseLock = false; Toast.makeText(this, tr("Errore impostazioni: ","Settings error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); } }).setNegativeButton(tr("Annulla","Cancel"), null).show();
         return;
       }
       Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + ApkProvider.FILE_NAME);
@@ -1065,7 +1076,7 @@ public class MainActivity extends Activity {
       in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
       suppressNextPauseLock = true;
       startActivity(in);
-    } catch (Exception ex) { Toast.makeText(this, tr("Errore avvio installer: ","Installer error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); }
+    } catch (Exception ex) { suppressNextPauseLock = false; Toast.makeText(this, tr("Errore avvio installer: ","Installer error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); }
   }
   private void doWipe(boolean lockForever) {
     lockHandler.removeCallbacks(lockTask);
