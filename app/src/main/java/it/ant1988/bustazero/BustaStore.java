@@ -81,6 +81,10 @@ public class BustaStore {
   public static void setLang(Context c, String l) { String v = "en".equals(l) ? "en" : "it"; en = "en".equals(v); sp(c).edit().putString("lang", v).commit(); }
   public static boolean isDefaultClearMode(Context c) { return sp(c).getBoolean("defClear", true); }
   public static void setDefaultClearMode(Context c, boolean on) { sp(c).edit().putBoolean("defClear", on).commit(); }
+  public static boolean isSoundTx(Context c) { return sp(c).getBoolean("sndTx", false); }
+  public static void setSoundTx(Context c, boolean on) { sp(c).edit().putBoolean("sndTx", on).commit(); }
+  public static boolean isSoundRx(Context c) { return sp(c).getBoolean("sndRx", false); }
+  public static void setSoundRx(Context c, boolean on) { sp(c).edit().putBoolean("sndRx", on).commit(); }
   public static boolean isLockOnPause(Context c) { return sp(c).getBoolean("lockPause", true); }
   public static void setLockOnPause(Context c, boolean on) { sp(c).edit().putBoolean("lockPause", on).commit(); }
   public static int getAutoLockSec(Context c) { return sp(c).getInt("lockSec", 60); }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.5 (2026-12-24)
+- Added optional send and receive message tones (OFF by default, muted while locked/paused and on blind DTN relays) via ToneGenerator.
+- Added manual in-app updater in OPZ/OPT reading F-Droid gh-pages index-v2.json, verifying APK SHA-256 and launching the system installer.
+
 ## v0.8.4 (2026-12-22)
 - Fixed Send button (`Invia`/`Send`) and composer input hint not updating dynamically when toggling IT/EN language at runtime.
 

@@ -14,6 +14,8 @@ import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -55,6 +57,8 @@ public class MainActivity extends Activity {
   private final Set<String> seenEcdhIds = new HashSet<>();
   private final Map<String, TextView> railBtns = new LinkedHashMap<>();
   private LinearLayout headerBox, msgList, composer, opzBox, calcOverlay, setupOverlay;
+  private volatile boolean appResumed = false;
+  private volatile boolean updateBusy = false;
   private ScrollView chatScroll, opzScroll;
   private EditText msgInput;
   private TextView byteCounter, audioStatus, muloStatus, btStatus, calcDisp;
@@ -270,17 +274,19 @@ public class MainActivity extends Activity {
     setupOverlay.setVisibility((!setupDone && !wiped) ? View.VISIBLE : View.GONE);
     root.addView(main); root.addView(calcOverlay); root.addView(setupOverlay);
     setContentView(root);
-    clearMode = BustaStore.isDefaultClearMode(this); buildOpz(); selectChannel("AUTO"); renderMessages(); updateLangUi(); updateModeUi(); updateByteCounter(); resetIdleTimer();
+    AppUpdater.cleanupCache(this); clearMode = BustaStore.isDefaultClearMode(this); buildOpz(); selectChannel("AUTO"); renderMessages(); updateLangUi(); updateModeUi(); updateByteCounter(); resetIdleTimer();
     if (!setupDone && !wiped && !BustaStore.isLegalAccepted(this)) showLegalWarning(true);
   }
   protected void onPause() {
     super.onPause();
+    appResumed = false;
     lockHandler.removeCallbacks(lockTask);
     if (suppressNextPauseLock) return;
     if (isVaultUnlocked() && BustaStore.isSetupDone(this) && !BustaStore.isWiped(this) && BustaStore.isLockOnPause(this)) lockToCalc();
   }
   protected void onResume() {
     super.onResume();
+    appResumed = true;
     suppressNextPauseLock = false;
     if (isVaultUnlocked()) {
       boolean purged;
@@ -760,7 +766,7 @@ public class MainActivity extends Activity {
     if (!isVaultUnlocked()) return;
     String txt = msgInput.getText().toString().trim(); if (txt.isEmpty()) return;
     MessageService.SendResult sr = msgService().send(txt, activeCh, clearMode);
-    if (sr.ok) { msgInput.setText(""); renderHeader(); renderMessages(); }
+    if (sr.ok) { msgInput.setText(""); renderHeader(); renderMessages(); playMsgTone(false); }
     else if (sr.error != null && !sr.error.isEmpty()) Toast.makeText(this, sr.error, Toast.LENGTH_LONG).show();
   }
   private void ingestPacketAsync(final byte[] wire, final String ch) {
@@ -785,6 +791,7 @@ public class MainActivity extends Activity {
       showEcdhDialog(BustaCrypto.toHex(wire), r.ecdhLabel);
     } else if (r.status == MessageService.Status.ACCEPTED) {
       renderHeader(); renderMessages();
+      if (!"RELAY".equals(r.roomLabel)) playMsgTone(true);
       if (r.isClear) Toast.makeText(this, BustaStore.tr("Ricevuta busta OM in chiaro ","Clear-text OM envelope received ") + r.id + " (" + r.wireBytes + "B)", Toast.LENGTH_SHORT).show();
       else Toast.makeText(this, BustaStore.tr("Ricevuta busta ","Envelope received ") + r.id + " [" + r.roomLabel + "] (" + r.wireBytes + "B)", Toast.LENGTH_SHORT).show();
     } else if (r.status == MessageService.Status.DUPLICATE) {
@@ -952,6 +959,20 @@ public class MainActivity extends Activity {
       buildOpz();
     });
     lkRow.addView(bLp); lkRow.addView(bTo); opzBox.addView(lkRow);
+    addSectionTitle(opzBox, tr("Suoni Messaggi","Message Sounds"));
+    boolean sndTx = BustaStore.isSoundTx(this), sndRx = BustaStore.isSoundRx(this);
+    LinearLayout sndRow = new LinearLayout(this); sndRow.setOrientation(LinearLayout.HORIZONTAL);
+    Button bSndTx = mkBtn(tr("Invio: ","Send: ") + (sndTx ? "ON" : "OFF"), sndTx ? 0xFF132620 : 0xFF1E293B, sndTx ? 0xFF10B981 : 0xFF94A3B8);
+    bSndTx.setOnClickListener(v -> { boolean nxt = !BustaStore.isSoundTx(this); if (!decoyMode) BustaStore.setSoundTx(this, nxt); buildOpz(); if (nxt && !decoyMode) playMsgTone(false); });
+    Button bSndRx = mkBtn(tr("Ricezione: ","Receive: ") + (sndRx ? "ON" : "OFF"), sndRx ? 0xFF132620 : 0xFF1E293B, sndRx ? 0xFF10B981 : 0xFF94A3B8);
+    LinearLayout.LayoutParams lsr = new LinearLayout.LayoutParams(-2, -2); lsr.setMargins(dp(6), 0, 0, 0); bSndRx.setLayoutParams(lsr);
+    bSndRx.setOnClickListener(v -> { boolean nxt = !BustaStore.isSoundRx(this); if (!decoyMode) BustaStore.setSoundRx(this, nxt); buildOpz(); if (nxt && !decoyMode) playMsgTone(true); });
+    sndRow.addView(bSndTx); sndRow.addView(bSndRx); opzBox.addView(sndRow);
+    addSectionTitle(opzBox, tr("App & Aggiornamenti","App & Updates"));
+    Button bUpd = mkBtn(tr("Aggiorna App (v","Update App (v") + AppUpdater.getCurrentVersionName(this) + ")", 0xFF1E3A5F, 0xFF38BDF8);
+    bUpd.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+    bUpd.setOnClickListener(v -> checkAppUpdate());
+    opzBox.addView(bUpd);
     addSectionTitle(opzBox, tr("Sicurezza & PIN","Security & PIN"));
     EditText eUpin = addFieldTo(opzBox, tr("Nuovo PIN Sblocco (vuoto = invariato)","New Unlock PIN (empty = unchanged)"), "", true);
     String dLbl = (!decoyMode && BustaStore.hasDuressPin(this)) ? tr("Nuovo PIN Civetta (attivo · vuoto = invariato)","New Decoy PIN (active · empty = unchanged)") : tr("Nuovo PIN Civetta / Vault finto (vuoto = invariato)","New Decoy PIN / Fake vault (empty = unchanged)");
@@ -981,6 +1002,70 @@ public class MainActivity extends Activity {
     LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-1, -2); wp.setMargins(0, dp(14), 0, 0); wipe.setLayoutParams(wp);
     wipe.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(tr("Conferma Panic Wipe","Confirm Panic Wipe")).setMessage(tr("Distrugge chiavi TEE, vault e buste lasciando solo la calcolatrice inerte. Procedere?","Destroys TEE keys, vault and envelopes leaving only an inert calculator. Proceed?")).setPositiveButton(tr("DISTRUGGI","DESTROY"), (d, w) -> doWipe(true)).setNegativeButton(tr("Annulla","Cancel"), null).show());
     opzBox.addView(wipe);
+  }
+  private void playMsgTone(boolean rx) {
+    if (!appResumed || !isVaultUnlocked()) return;
+    if (rx ? !BustaStore.isSoundRx(this) : !BustaStore.isSoundTx(this)) return;
+    try {
+      final ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75);
+      int tone = rx ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_ACK;
+      int ms = rx ? 180 : 90;
+      tg.startTone(tone, ms);
+      lockHandler.postDelayed(() -> { try { tg.release(); } catch (Throwable ignored) {} }, ms + 120);
+    } catch (Throwable ignored) {}
+  }
+  private void checkAppUpdate() {
+    if (updateBusy) { Toast.makeText(this, tr("Controllo gia in corso...","Check already running..."), Toast.LENGTH_SHORT).show(); return; }
+    updateBusy = true;
+    final boolean enLang = isEn();
+    final long curCode = AppUpdater.getCurrentVersionCode(this);
+    final String curName = AppUpdater.getCurrentVersionName(this);
+    Toast.makeText(this, tr("Controllo repo in corso...","Checking repo..."), Toast.LENGTH_SHORT).show();
+    new Thread(() -> {
+      try {
+        final AppUpdater.ReleaseInfo info = AppUpdater.fetchLatest(enLang);
+        runOnUiThread(() -> {
+          updateBusy = false;
+          if (!isVaultUnlocked()) return;
+          if (info.versionCode <= curCode) { Toast.makeText(this, tr("Gia aggiornato: v","Already up to date: v") + curName + " (" + curCode + ")", Toast.LENGTH_LONG).show(); return; }
+          StringBuilder sb = new StringBuilder();
+          sb.append(tr("Attuale: v","Current: v")).append(curName).append(" (").append(curCode).append(")\n");
+          sb.append(tr("Nuova: v","New: v")).append(info.versionName).append(" (").append(info.versionCode).append(")");
+          if (info.size > 0) sb.append(" · ").append((info.size + 1023) / 1024).append(" KB");
+          if (!info.whatsNew.isEmpty()) sb.append("\n\n").append(info.whatsNew);
+          new AlertDialog.Builder(this).setTitle(tr("Aggiornamento disponibile","Update available")).setMessage(sb.toString()).setPositiveButton(tr("Scarica e installa","Download & install"), (d, w) -> downloadAndInstallUpdate(info)).setNegativeButton(tr("Annulla","Cancel"), null).show();
+        });
+      } catch (final Exception ex) {
+        runOnUiThread(() -> { updateBusy = false; Toast.makeText(this, tr("Errore controllo: ","Update check error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); });
+      }
+    }).start();
+  }
+  private void downloadAndInstallUpdate(final AppUpdater.ReleaseInfo info) {
+    if (updateBusy) return;
+    updateBusy = true;
+    Toast.makeText(this, tr("Download e verifica SHA-256...","Downloading & verifying SHA-256..."), Toast.LENGTH_SHORT).show();
+    new Thread(() -> {
+      try {
+        AppUpdater.downloadAndVerify(this, info);
+        runOnUiThread(() -> { updateBusy = false; if (isVaultUnlocked()) launchApkInstaller(); });
+      } catch (final Exception ex) {
+        runOnUiThread(() -> { updateBusy = false; Toast.makeText(this, tr("Errore download/verifica: ","Download/verify error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); });
+      }
+    }).start();
+  }
+  private void launchApkInstaller() {
+    try {
+      if (!getPackageManager().canRequestPackageInstalls()) {
+        new AlertDialog.Builder(this).setTitle(tr("Permesso installazione","Install permission")).setMessage(tr("Abilita Installa app sconosciute per BustaZero, poi torna indietro e premi di nuovo Aggiorna App.","Enable Install unknown apps for BustaZero, then go back and tap Update App again.")).setPositiveButton(tr("Apri impostazioni","Open settings"), (d, w) -> { suppressNextPauseLock = true; startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }).setNegativeButton(tr("Annulla","Cancel"), null).show();
+        return;
+      }
+      Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + ApkProvider.FILE_NAME);
+      Intent in = new Intent(Intent.ACTION_VIEW);
+      in.setDataAndType(uri, "application/vnd.android.package-archive");
+      in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      suppressNextPauseLock = true;
+      startActivity(in);
+    } catch (Exception ex) { Toast.makeText(this, tr("Errore avvio installer: ","Installer error: ") + ex.getMessage(), Toast.LENGTH_LONG).show(); }
   }
   private void doWipe(boolean lockForever) {
     lockHandler.removeCallbacks(lockTask);
