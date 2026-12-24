@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.8.7 (2026-12-24)
+- Read app version dynamically from PackageManager in First Setup and Options & Security headers.
+
 ## v0.8.6 (2026-12-24)
 - Fixed in-app updater F-Droid repository URL path (/fdroid/repo/index-v2.json).
 

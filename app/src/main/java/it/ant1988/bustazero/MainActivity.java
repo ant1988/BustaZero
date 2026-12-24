@@ -309,7 +309,7 @@ public class MainActivity extends Activity {
     LinearLayout outer = new LinearLayout(this); outer.setOrientation(LinearLayout.VERTICAL); outer.setBackgroundColor(0xFF0B0F14); outer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
     ScrollView sv = new ScrollView(this); sv.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
     LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(24), dp(20), dp(24)); sv.addView(box); outer.addView(sv);
-    TextView t = new TextView(this); t.setText(tr("BustaZero v0.8.4 · Primo Avvio","BustaZero v0.8.4 · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    TextView t = new TextView(this); t.setText("BustaZero v" + AppUpdater.getCurrentVersionName(this) + tr(" · Primo Avvio"," · First Setup")); t.setTextColor(0xFF10B981); t.setTextSize(20); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
     TextView s = new TextView(this); s.setText(tr("Vault blindato con PIN (PBKDF2 100k) + Android Keystore TEE. Nessuna chiave salvata in chiaro.","PIN-hardened vault (PBKDF2 100k) + Android Keystore TEE. No plaintext keys stored.")); s.setTextColor(0xFF94A3B8); s.setTextSize(13); s.setPadding(0, dp(6), 0, dp(14)); box.addView(s);
     EditText eKey = addFieldTo(box, tr("Chiave stanza Principale (AES-256)","Main room key (AES-256)"), BustaCrypto.genPassphrase(), false);
     Button gen = mkBtn(tr("Genera Nuova Chiave","Generate New Key"), 0xFF1E293B, 0xFF38BDF8);
@@ -436,7 +436,7 @@ public class MainActivity extends Activity {
       row2.addView(bSave); row2.addView(bOpen); headerBox.addView(row2);
       return;
     } else {
-      title.setText(tr("Opzioni & Sicurezza · BustaZero v0.8.4","Options & Security · BustaZero v0.8.4"));
+      title.setText(tr("Opzioni & Sicurezza · BustaZero v","Options & Security · BustaZero v") + AppUpdater.getCurrentVersionName(this));
       sub.setText("Vault: " + BustaStore.getSecurityBadge(this, decoyMode) + BustaStore.tr(" · Opaco:"," · Opaque:") + (obfOn ? "ON" : "OFF") + BustaStore.tr(" · Icona:"," · Icon:") + (isCalcIconEnabled() ? "Calc" : "BZ"));
     }
     if (row.getChildCount() > 0) headerBox.addView(row);
