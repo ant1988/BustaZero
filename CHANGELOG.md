@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.8.6 (2026-12-24)
+- Fixed in-app updater F-Droid repository URL path (/fdroid/repo/index-v2.json).
+
 ## v0.8.5 (2026-12-24)
 - Added optional send and receive message tones (OFF by default, muted while locked/paused and on blind DTN relays) via ToneGenerator.
 - Added manual in-app updater in OPZ/OPT reading F-Droid gh-pages index-v2.json, verifying APK SHA-256 and launching the system installer.

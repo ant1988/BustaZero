@@ -16,7 +16,7 @@ import java.util.Iterator;
 import java.util.Locale;
 import org.json.JSONObject;
 public class AppUpdater {
-  public static final String REPO_BASE = "https://ant1988.github.io/BustaZero/repo";
+  public static final String REPO_BASE = "https://ant1988.github.io/BustaZero/fdroid/repo";
   public static final String INDEX_URL = REPO_BASE + "/index-v2.json";
   public static final String PKG_ID = "it.ant1988.bustazero";
   public static class ReleaseInfo {
